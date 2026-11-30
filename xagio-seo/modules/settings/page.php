@@ -122,6 +122,28 @@ if($xagio_default_city_code != null){
                         </form>
 
                     </div>
+
+                    <?php $xagio_tracking_on = class_exists('XAGIO_TRACKING') && XAGIO_TRACKING::active() !== null; ?>
+                    <div class="xagio-panel xagio-margin-top-medium">
+                        <h5 class="xagio-panel-title">
+                            Visitor Tracking
+                        </h5>
+                        <div class="xagio-slider-container">
+                            <input type="hidden" name="XAGIO_TRACKING_ENABLED" id="XAGIO_TRACKING_ENABLED" value="<?php echo $xagio_tracking_on ? 1 : 0; ?>"/>
+                            <div class="xagio-slider-frame">
+                                <span class="xagio-slider-button xagio-tracking-switch <?php echo $xagio_tracking_on ? 'on' : ''; ?>" data-element="XAGIO_TRACKING_ENABLED"><span></span></span>
+                            </div>
+                            <p class="xagio-slider-label">
+                                Track visitors with Xagio <i class="xagio-icon xagio-icon-info" data-xagio-tooltip data-xagio-title="Adds Xagio's visitor script to your pages, so visits show in your Xagio account. No cookies, nothing stored in the visitor's browser, no IP addresses kept. Off by default; switch it off at any time."></i>
+                            </p>
+                        </div>
+                        <p class="xagio-tracking-note" style="margin:8px 0 0; color:#545454; font-size:13px;">
+                            Counts page views, visitors, sources and pages without cookies. Needs this site connected to your Xagio account.
+                        </p>
+                        <p class="xagio-tracking-note" style="margin:6px 0 0; color:#545454; font-size:13px;">
+                            If you already pasted the Xagio tracking line into your site by hand (e.g. with WPCode or your theme), remove it, or it will count visits twice.
+                        </p>
+                    </div>
                 </div>
                 <div class="xagio-column-2">
                     <div class="xagio-panel">

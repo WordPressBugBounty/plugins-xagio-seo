@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.56
+Stable tag: 7.1.0.57
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -235,6 +235,9 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.57 =
+* 📈 New: an optional "Track visitors with Xagio" switch in Settings > General adds Xagio's cookieless visitor script to your pages, so visits show in your Xagio account. Off by default; nothing changes until you switch it on.
+
 = 7.1.0.56 =
 * 🔒 Security: the 404 Monitor shows the logged user agents and IP addresses as plain text, the IP is only taken from a header when it is a valid IP address, and a crafted User-Agent or Client-IP header can no longer inject script into the admin (CVE-2026-137052, reported through Wordfence).
 
@@ -502,6 +505,12 @@ This plugin relies on third-party services to provide certain functionalities. B
 - *Service URL:* [Xagio Panel](https://app.xagio.net)
 - *Terms of Use:* [Xagio Panel Terms of Use](https://xagio.net/terms)
 - *Privacy Policy:* [Xagio Panel Privacy Policy](https://xagio.net/privacy)
+
+### Xagio Visitor Tracking (optional, off by default)
+- *Purpose:* Only when an administrator switches on "Track visitors with Xagio" (Settings > General > Visitor Tracking), the plugin asks the Xagio Panel API for this site's public site key and adds Xagio's visitor script (https://t.xagio.net/x.js) to the site's front-end pages. The script sends one beacon per page view to t.xagio.net: the page path, the referring site, UTM campaign tags, the screen-size class and the browser language. It sets no cookies, stores nothing in the visitor's browser, and Xagio keeps no IP address or user agent (only the country and a daily-rotating anonymous visitor hash derived from them). Switching it off removes the script at once.
+- *Service URL:* [Xagio Tracking](https://t.xagio.net/x.js)
+- *Terms of Use:* [Xagio Terms of Use](https://xagio.net/terms)
+- *Privacy Policy:* [Xagio Privacy Policy](https://xagio.net/privacy)
 
 ### Pixabay API
 - *Purpose:* This service is used for sourcing royalty-free images to enhance content within the plugin.

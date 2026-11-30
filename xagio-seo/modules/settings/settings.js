@@ -2515,3 +2515,33 @@ let elementorVersion = 'free';
 
 
 })(jQuery);
+
+/* Settings > General > Visitor Tracking (XAGIO_TRACKING): the global slider handler flips the switch and the hidden
+   input; this asks the server, and puts the switch back when the server says no (no key, not connected, ...). */
+(function ($) {
+    'use strict';
+    var busy = false;
+    $(document).on('change', 'input#XAGIO_TRACKING_ENABLED', function () {
+        var $input = $(this);
+        var $switch = $('.xagio-tracking-switch');
+        var on = $input.val() === '1';
+        if (busy) return;
+        busy = true;
+        $.post(xagio_data.wp_post, {
+            action      : 'xagio_tracking_toggle',
+            enabled     : on ? 1 : 0,
+            _xagio_nonce: xagio_data.nonce
+        }, function (d) {
+            var enabled = !!(d && d.data && d.data.enabled);
+            $input.val(enabled ? 1 : 0);
+            $switch.toggleClass('on', enabled);
+            xagioNotify(d && d.status === 'success' ? 'success' : 'danger', d && d.message ? d.message : 'Something went wrong.');
+        }).fail(function () {
+            $input.val(on ? 0 : 1);
+            $switch.toggleClass('on', !on);
+            xagioNotify('danger', 'The setting could not be saved. Please try again.');
+        }).always(function () {
+            busy = false;
+        });
+    });
+})(jQuery);
