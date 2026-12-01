@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.57
+Stable tag: 7.1.0.59
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -235,6 +235,12 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.59 =
+* 🔧 Fix: the daily visitor-tracking check no longer runs on a site that was disconnected from its Xagio account (or connected to another one) while tracking was on. It starts again when the same account is reconnected.
+
+= 7.1.0.58 =
+* ⚙️ Change: visitor tracking is not needed on a site hosted with Xagio (its visitors are already counted on the server). Switching it on there now says so, and a site that already had it on is switched off by a daily check, with a note in Settings > General. A failed or unclear check never switches tracking off.
+
 = 7.1.0.57 =
 * 📈 New: an optional "Track visitors with Xagio" switch in Settings > General adds Xagio's cookieless visitor script to your pages, so visits show in your Xagio account. Off by default; nothing changes until you switch it on.
 

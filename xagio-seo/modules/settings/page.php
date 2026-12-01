@@ -137,6 +137,12 @@ if($xagio_default_city_code != null){
                                 Track visitors with Xagio <i class="xagio-icon xagio-icon-info" data-xagio-tooltip data-xagio-title="Adds Xagio's visitor script to your pages, so visits show in your Xagio account. No cookies, nothing stored in the visitor's browser, no IP addresses kept. Off by default; switch it off at any time."></i>
                             </p>
                         </div>
+                        <?php $xagio_tracking_notice = class_exists('XAGIO_TRACKING') ? XAGIO_TRACKING::takeNotice() : ''; ?>
+                        <?php if ($xagio_tracking_notice !== '') { ?>
+                        <p class="xagio-tracking-note xagio-tracking-off-note" style="margin:8px 0 0; color:#a15c00; font-size:13px;">
+                            Visitor tracking was switched off: <?php echo esc_html($xagio_tracking_notice); ?>
+                        </p>
+                        <?php } ?>
                         <p class="xagio-tracking-note" style="margin:8px 0 0; color:#545454; font-size:13px;">
                             Counts page views, visitors, sources and pages without cookies. Needs this site connected to your Xagio account.
                         </p>

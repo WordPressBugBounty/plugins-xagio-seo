@@ -27,12 +27,84 @@ if (!class_exists('XAGIO_TRACKING')) {
         const KEY_RE      = '/^[a-z0-9]{16}$/';
         const SCRIPT_RE   = '#^https://t\.xagio\.(net|com|dev)/x\.js$#';
         const HANDLE      = 'xagio-tracking';
+        const OPT_NOTICE  = 'XAGIO_TRACKING_NOTICE';    // why the daily check switched tracking off (shown once in Settings)
+        const CRON        = 'xagio_tracking_recheck';
+        const MSG_HOSTED  = 'This site is hosted with Xagio: its visitors are already counted on the server, so no tracking script is needed. See them in Xagio › Websites › this site › Visitors.';
 
         public static function initialize()
         {
             add_action('wp_enqueue_scripts', ['XAGIO_TRACKING', 'enqueue'], 20);
             add_filter('script_loader_tag', ['XAGIO_TRACKING', 'scriptTag'], 10, 2);
             add_action('admin_post_xagio_tracking_toggle', ['XAGIO_TRACKING', 'toggle']);
+            // daily re-check, only while the switch is on (T-553): a site that became a Xagio-hosted site is counted from
+            // the server's log, so its script is switched off. Nothing is scheduled or asked while the switch is off.
+            // scheduled only while the script is really printed: switched on but disconnected (or reconnected to another
+            // account) asks nothing; reconnecting the same account schedules it again
+            add_action(self::CRON, ['XAGIO_TRACKING', 'recheck']);
+            $on = self::active() !== null;
+            $next = wp_next_scheduled(self::CRON);
+            if ($on && !$next) {
+                wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', self::CRON);
+            } elseif (!$on && $next) {
+                wp_clear_scheduled_hook(self::CRON);
+            }
+        }
+
+        /** [code, error] from the panel's answer, or [0, ''] on a transport error. */
+        private static function answerError($r)
+        {
+            if (is_wp_error($r)) return [0, ''];
+            $body = json_decode((string) wp_remote_retrieve_body($r), true);
+            return [(int) wp_remote_retrieve_response_code($r), is_array($body) && isset($body['error']) ? (string) $body['error'] : ''];
+        }
+
+        /**
+         * Daily, while the switch is on: ask the panel again. Switches off ONLY on an explicit 409 'hosted'. A transport
+         * error, 5xx, 401/403/404, a different key or anything else changes nothing, so a panel hiccup never turns a
+         * customer's tracking off.
+         */
+        public static function recheck()
+        {
+            // off, disconnected or another account: nothing to check, and nothing to schedule until that changes
+            if (self::active() === null) {
+                wp_clear_scheduled_hook(self::CRON);
+                return;
+            }
+            [$code, $error] = self::answerError(self::request());
+            if ($code === 409 && $error === 'hosted') {
+                self::forget();
+                update_option(self::OPT_NOTICE, self::MSG_HOSTED, false);
+                wp_clear_scheduled_hook(self::CRON);
+            }
+        }
+
+        /** The message left by the daily check, once (removed when read). */
+        public static function takeNotice()
+        {
+            $m = (string) get_option(self::OPT_NOTICE, '');
+            if ($m !== '') delete_option(self::OPT_NOTICE);
+            return $m;
+        }
+
+        private static function forget()
+        {
+            delete_option(self::OPT_ENABLED);
+            delete_option(self::OPT_KEY);
+            delete_option(self::OPT_SCRIPT);
+            delete_option(self::OPT_ACCOUNT);
+        }
+
+        /** POST /api/tracking_site_key with the connected licence, or null when not connected. */
+        private static function request()
+        {
+            if (!XAGIO_LICENSE::isLicenseSet($email, $licence)) return null;
+            if (!defined('XAGIO_DOMAIN') || XAGIO_DOMAIN === '') return null;
+            return wp_remote_post(XAGIO_PANEL_URL . '/api/tracking_site_key', [
+                'timeout'     => 15,
+                'redirection' => 0,
+                'user-agent'  => 'Xagio - ' . XAGIO_CURRENT_VERSION . ' (' . XAGIO_DOMAIN . ')',
+                'body'        => ['license_email' => $email, 'license_key' => $licence, 'domain' => XAGIO_DOMAIN],
+            ]);
         }
 
         /**
@@ -97,13 +169,8 @@ if (!class_exists('XAGIO_TRACKING')) {
             if (!defined('XAGIO_DOMAIN') || XAGIO_DOMAIN === '') {
                 return [null, 'This site\'s domain could not be read.'];
             }
-            $r = wp_remote_post(XAGIO_PANEL_URL . '/api/tracking_site_key', [
-                'timeout'     => 15,
-                'redirection' => 0,
-                'user-agent'  => 'Xagio - ' . XAGIO_CURRENT_VERSION . ' (' . XAGIO_DOMAIN . ')',
-                'body'        => ['license_email' => $email, 'license_key' => $licence, 'domain' => XAGIO_DOMAIN],
-            ]);
-            if (is_wp_error($r)) {
+            $r = self::request();
+            if ($r === null || is_wp_error($r)) {
                 return [null, 'Xagio could not be reached. Please try again in a minute.'];
             }
             $code = (int) wp_remote_retrieve_response_code($r);
@@ -119,6 +186,9 @@ if (!class_exists('XAGIO_TRACKING')) {
             if ($error === 'not_found') {
                 return [null, 'Visitor tracking is not available for this site yet. Please try again later or contact Xagio support.'];
             }
+            if ($error === 'hosted') {
+                return [null, self::MSG_HOSTED];
+            }
             return [null, 'Xagio did not hand out a tracking key (HTTP ' . $code . '). Please try again later.'];
         }
 
@@ -131,10 +201,8 @@ if (!class_exists('XAGIO_TRACKING')) {
             }
             $on = isset($_POST['enabled']) && xagio_parse_bool(sanitize_text_field(wp_unslash($_POST['enabled'])));
             if (!$on) {
-                delete_option(self::OPT_ENABLED);
-                delete_option(self::OPT_KEY);
-                delete_option(self::OPT_SCRIPT);
-                delete_option(self::OPT_ACCOUNT);
+                self::forget();
+                wp_clear_scheduled_hook(self::CRON);
                 xagio_json('success', 'Visitor tracking is off. The Xagio script is no longer added to your pages.', ['enabled' => false]);
             }
             $script = self::scriptUrl();
@@ -149,6 +217,8 @@ if (!class_exists('XAGIO_TRACKING')) {
             update_option(self::OPT_SCRIPT, $script, true);
             update_option(self::OPT_ACCOUNT, self::accountHash(), true);
             update_option(self::OPT_ENABLED, true, true);
+            delete_option(self::OPT_NOTICE);
+            if (!wp_next_scheduled(self::CRON)) wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', self::CRON);
             xagio_json('success', 'Visitor tracking is on. Visits show in your Xagio account under this website\'s Visitors tab.', ['enabled' => true]);
         }
     }
