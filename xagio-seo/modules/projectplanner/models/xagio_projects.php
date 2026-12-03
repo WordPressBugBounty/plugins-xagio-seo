@@ -72,6 +72,10 @@ if (!class_exists('XAGIO_MODEL_PROJECTS')) {
                 'XAGIO_MODEL_PROJECTS',
                 'exportProject'
             ]);
+            add_action('admin_post_xagio_export_killeremd', [
+                'XAGIO_MODEL_PROJECTS',
+                'exportToKillerEmd'
+            ]);
             add_action('admin_post_xagio_export_projects', [
                 'XAGIO_MODEL_PROJECTS',
                 'exportProjects'
@@ -2111,6 +2115,138 @@ if (!class_exists('XAGIO_MODEL_PROJECTS')) {
                 'page_id'   => $xagio_page_id,
                 'post_type' => $post_type
             ]);
+        }
+
+        /**
+         * Export to Killer EMD: one part of a project's keywords (with volume and CPC) to the Xagio account's
+         * own Killer EMD, as one new saved search per click. The page calls this until `done`: first without
+         * `run`, then with the `run` and `after` of the answer before. Xagio (POST /api/killeremd_export) holds
+         * the Killer EMD connection; this site never talks to Killer EMD and never sees its token.
+         * Nothing is written on this site.
+         */
+        public static function exportToKillerEmd()
+        {
+            check_ajax_referer('xagio_nonce', '_xagio_nonce');
+            // the planner is an administrator's page (Capability: manage_options); this spends the account's Killer EMD
+            if (!current_user_can('manage_options')) {
+                wp_send_json(['state' => 'forbidden'], 403);
+            }
+
+            global $wpdb;
+
+            $out = [
+                'state'       => 'not_found',
+                'run'         => '',
+                'after'       => 0,
+                'done'        => false,
+                'total'       => 0,
+                'sent'        => 0,
+                'search'      => null,
+                'retry_after' => null,
+            ];
+
+            $project_id = isset($_POST['project_id']) ? intval($_POST['project_id']) : 0;
+            $run        = isset($_POST['run']) ? sanitize_text_field(wp_unslash($_POST['run'])) : '';
+            $after      = isset($_POST['after']) ? max(0, intval($_POST['after'])) : 0;
+
+            if (!XAGIO_LICENSE::isLicenseSet()) {
+                $out['state'] = 'no_account';
+                xagio_jsonc($out);
+            }
+
+            $project = $project_id > 0 ? $wpdb->get_row($wpdb->prepare('SELECT id, project_name FROM xag_projects WHERE id = %d', $project_id), ARRAY_A) : null;
+            if (empty($project)) {
+                xagio_jsonc($out);
+            }
+
+            $out['total'] = (int) $wpdb->get_var($wpdb->prepare(
+                'SELECT COUNT(*) FROM xag_keywords k JOIN xag_groups g ON g.id = k.group_id WHERE g.project_id = %d', $project_id
+            ));
+            if ($out['total'] === 0) {
+                $out['state'] = 'empty';
+                xagio_jsonc($out);
+            }
+            if ($out['total'] > 50000) {
+                $out['state'] = 'too_many';
+                xagio_jsonc($out);
+            }
+
+            // A part without a usable run cannot belong to an export under way: start over as a new search.
+            if (!preg_match('/^[0-9a-f]{16}$/', $run)) {
+                $run   = bin2hex(random_bytes(8));
+                $after = 0;
+            }
+            $out['run']   = $run;
+            $out['after'] = $after;
+
+            // 1,000 per part: Xagio passes each part on to Killer EMD, and apiRequest() waits 30 seconds at most.
+            $part = 1000;
+            $rows = $wpdb->get_results($wpdb->prepare(
+                'SELECT k.id, k.keyword, k.volume, k.cpc FROM xag_keywords k JOIN xag_groups g ON g.id = k.group_id
+                  WHERE g.project_id = %d AND k.id > %d ORDER BY k.id ASC LIMIT %d', $project_id, $after, $part + 1
+            ), ARRAY_A);
+            $more = count($rows) > $part;
+            $rows = array_slice($rows, 0, $part);
+
+            $keywords = [];
+            foreach ($rows as $row) {
+                $keyword = trim(wp_specialchars_decode((string) $row['keyword'], ENT_QUOTES));
+                if ($keyword === '') continue;
+                // As the planner holds them; Xagio reads -1, -2, nd and blanks as "not known", never 0.
+                $keywords[] = ['keyword' => $keyword, 'volume' => (string) $row['volume'], 'cpc' => (string) $row['cpc']];
+            }
+
+            if (empty($keywords)) {
+                if (!$more && $after === 0) {
+                    $out['state'] = 'empty';
+                    xagio_jsonc($out);
+                }
+                // only rows without keyword text in this part: step over them
+                $out['state'] = 'sent';
+                $out['after'] = $rows ? (int) end($rows)['id'] : $after;
+                $out['done']  = !$more;
+                xagio_jsonc($out);
+            }
+
+            $xagio_http_code = 0;
+            $xagio_result    = XAGIO_API::apiRequest('killeremd_export', 'POST', [
+                'project_id' => $project_id,
+                'name'       => (string) $project['project_name'],
+                'run'        => $run,
+                'keywords'   => wp_json_encode($keywords),
+            ], $xagio_http_code);
+
+            if ($xagio_http_code == 200 && is_array($xagio_result) && isset($xagio_result['state'])) {
+                $state = sanitize_key((string) $xagio_result['state']);
+                if ($state !== 'sent') {
+                    // Nothing moves: the page may send this same part again (same run, same `after`).
+                    $out['state']       = $state;
+                    $out['retry_after'] = isset($xagio_result['retry_after']) ? intval($xagio_result['retry_after']) : null;
+                    xagio_jsonc($out);
+                }
+                $search = (isset($xagio_result['search']) && is_array($xagio_result['search'])) ? $xagio_result['search'] : [];
+                $url    = isset($search['url']) ? esc_url_raw((string) $search['url'], ['https']) : '';
+                $out['state']  = 'sent';
+                $out['sent']   = count($rows);
+                $out['after']  = (int) end($rows)['id'];
+                $out['done']   = !$more;
+                $out['search'] = [
+                    'name'          => isset($search['name']) ? sanitize_text_field((string) $search['name']) : '',
+                    'keyword_count' => isset($search['keyword_count']) ? intval($search['keyword_count']) : 0,
+                    'url'           => (strpos($url, 'https://killeremd.com/') === 0) ? $url : '',
+                ];
+                xagio_jsonc($out);
+            }
+
+            if ($xagio_http_code == 403) {
+                $out['state'] = 'no_account';          // the licence on this site is not accepted
+            } elseif ($xagio_http_code == 404) {
+                $out['state'] = 'unavailable';         // Killer EMD export is switched off at Xagio
+            } else {
+                $out['state']       = 'unreachable';   // no answer, 429, 5xx: the page may try this part again
+                $out['retry_after'] = (is_array($xagio_result) && isset($xagio_result['retry_after'])) ? intval($xagio_result['retry_after']) : null;
+            }
+            xagio_jsonc($out);
         }
 
         // Download to CSV

@@ -166,6 +166,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                         <li><a href="#" class="moveKeywords" data-xagio-dropdown-close data-type="all">Move Keywords</a></li>
                         <li class="xagio-nav-divider"></li>
                         <li><a href="#" class="exportKeywords" data-xagio-dropdown-close>Export Keywords</a></li>
+                        <li><a href="#" class="exportToKillerEmd" data-xagio-dropdown-close>Export to Killer EMD</a></li>
                         <li class="xagio-nav-divider"></li>
                         <li><a href="#" data-xagio-modal="importKeywordPlanner" data-xagio-dropdown-close>Import CSV</a></li>
                         <li><a href="#" class="importKWS" data-xagio-dropdown-close>Import From Keyword Supremacy</a></li>

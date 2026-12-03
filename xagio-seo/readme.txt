@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.59
+Stable tag: 7.1.0.60
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -235,6 +235,9 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.60 =
+* 🚀 New: Project Planner › Export to Killer EMD. A button on each project and Keywords › Export to Killer EMD send the project's keywords, volume and CPC to the Killer EMD account connected to your Xagio account, as one new saved search. Not connected yet? A dialog takes you to Xagio to connect it. Nothing on your site changes.
+
 = 7.1.0.59 =
 * 🔧 Fix: the daily visitor-tracking check no longer runs on a site that was disconnected from its Xagio account (or connected to another one) while tracking was on. It starts again when the same account is reconnected.
 

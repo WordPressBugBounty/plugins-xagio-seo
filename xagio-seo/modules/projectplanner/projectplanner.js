@@ -332,6 +332,7 @@ let cf_template = cf_templates[cf_default_template].data;
         actions.copyKeywords();
         actions.refreshXags();
         actions.exportProject();
+        actions.exportToKillerEmd();
         actions.importProject();
         actions.importKWS();
         actions.trackRankings();
@@ -7773,6 +7774,8 @@ let cf_template = cf_templates[cf_default_template].data;
                                                                            buttons += `<button data-name="${row.project_name}" data-id="${row.id}" data-xagio-tooltip data-xagio-title="Duplicate this project" type="button" class="xagio-button xagio-button-primary xagio-button-mini duplicate_project"><i class="xagio-icon xagio-icon-copy"></i></button> `;
                                                                            buttons += '<button data-id="' + row.id +
                                                                                       '" data-xagio-tooltip data-xagio-title="Export this project" type="button" class="xagio-button xagio-button-primary xagio-button-mini export_project"><i class="xagio-icon xagio-icon-download"></i></button> ';
+                                                                           buttons += '<button data-id="' + row.id +
+                                                                                      '" data-xagio-tooltip data-xagio-title="Export to Killer EMD" type="button" class="xagio-button xagio-button-primary xagio-button-mini export_project_killeremd"><i class="xagio-icon xagio-icon-external-link"></i></button> ';
 
                                                                            buttons += '<button data-id="' + row.id +
                                                                                       '" data-xagio-tooltip data-xagio-title="Remove this project permanently" type="button" class="xagio-button xagio-button-danger xagio-button-mini remove_project"><i class="xagio-icon xagio-icon-delete"></i></button> ';
@@ -7854,6 +7857,128 @@ let cf_template = cf_templates[cf_default_template].data;
 
                 window.location = xagio_data.wp_post + '?action=xagio_export_keywords&keyword_ids=' + keywordIds + '&_xagio_nonce=' + xagio_data.nonce;
             })
+        },
+        /*Export to Killer EMD: the project's keywords become one new saved search in the account's Killer EMD*/
+        exportToKillerEmd     : function () {
+            let busy = false;
+            let esc  = function (s) {
+                return $('<div>').text(s == null ? '' : String(s)).html();
+            };
+            let connectUrl = function () {
+                return String(xagio_data.panel_url || 'https://app.xagio.net').replace(/\/+$/, '') + '/killeremd/connect';
+            };
+            let askConnect = function (title, text) {
+                xagioModal(title, text + ' Continue opens Xagio in a new tab. When Killer EMD is connected there, come back and export again.', function (yes) {
+                    if (yes) window.open(connectUrl(), '_blank', 'noopener');
+                });
+            };
+            let finish = function ($btn, html) {
+                busy = false;
+                if ($btn) $btn.prop('disabled', false).find('i').attr('class', 'xagio-icon xagio-icon-external-link');
+                if (html) xagioNotify('danger', html);
+            };
+            let start = function (projectId, $btn) {
+                if (busy) return;
+                if (!xagio_data.connected) {
+                    xagioConnectModal();
+                    return;
+                }
+                projectId = parseInt(projectId, 10);
+                if (!projectId) {
+                    xagioNotify('danger', 'Open a project first.');
+                    return;
+                }
+                busy = true;
+                if ($btn) $btn.prop('disabled', true).find('i').attr('class', 'xagio-icon xagio-icon-sync xagio-icon-spin');
+                xagioNotify('success', 'Sending this project to Killer EMD...');
+
+                let retried = false;
+                let step = function (run, after) {
+                    $.ajax({
+                        url     : xagio_data.wp_post,
+                        type    : 'POST',
+                        dataType: 'json',
+                        timeout : 60000,
+                        data    : {
+                            action      : 'xagio_export_killeremd',
+                            project_id  : projectId,
+                            run         : run,
+                            after       : after,
+                            _xagio_nonce: xagio_data.nonce
+                        }
+                    }).done(function (r) {
+                        r = r || {};
+                        if (r.state === 'sent') {
+                            retried = false;
+                            if (!r.done) {
+                                step(r.run, r.after);
+                                return;
+                            }
+                            let s    = r.search || {};
+                            let link = s.url ? ' <a href="' + esc(s.url) + '" target="_blank" rel="noopener">Open Killer EMD</a>' : '';
+                            finish($btn);
+                            xagioNotify('success', 'Saved to Killer EMD as "' + esc(s.name) + '" (' + (parseInt(s.keyword_count, 10) || 0).toLocaleString() + ' keywords).' + link, false, 12);
+                            return;
+                        }
+                        if (r.state === 'unreachable' && !retried) {
+                            // the same part once more, under the same run: Killer EMD never adds a keyword twice
+                            retried = true;
+                            setTimeout(function () { step(run, after); }, Math.min(30, Math.max(3, parseInt(r.retry_after, 10) || 3)) * 1000);
+                            return;
+                        }
+                        finish($btn);
+                        switch (r.state) {
+                            case 'no_account':
+                                xagioConnectModal();
+                                break;
+                            case 'not_connected':
+                                askConnect('Connect Killer EMD first', 'This Xagio account has no Killer EMD account connected yet. Connect it once in Xagio at Research > Killer EMD.');
+                                break;
+                            case 'reconnect':
+                                askConnect('Reconnect Killer EMD', 'Killer EMD was connected before exports existed. Connect it once more in Xagio to allow exports.');
+                                break;
+                            case 'lost':
+                                askConnect('Reconnect Killer EMD', 'The Killer EMD connection no longer works. Connect it again in Xagio.');
+                                break;
+                            case 'empty':
+                                xagioNotify('danger', 'This project has no keywords to export.');
+                                break;
+                            case 'too_many':
+                                xagioNotify('danger', 'This project has more than 50,000 keywords, more than one Killer EMD search holds.');
+                                break;
+                            case 'not_found':
+                                xagioNotify('danger', 'This project was not found. Reload the page and try again.');
+                                break;
+                            case 'unavailable':
+                            case 'not_configured':
+                                xagioNotify('danger', 'Export to Killer EMD is not available right now.');
+                                break;
+                            case 'unreachable':
+                                xagioNotify('danger', 'Killer EMD did not answer. Nothing was lost: try again in a minute. Keywords already sent stay in that search.');
+                                break;
+                            default:
+                                xagioNotify('danger', 'Killer EMD did not accept this export. Please contact support.');
+                        }
+                    }).fail(function () {
+                        if (!retried) {
+                            retried = true;
+                            setTimeout(function () { step(run, after); }, 3000);
+                            return;
+                        }
+                        finish($btn, 'Could not reach Xagio. Try again in a minute.');
+                    });
+                };
+                step('', 0);
+            };
+
+            $(document).on('click', '.export_project_killeremd', function (e) {
+                e.preventDefault();
+                start($(this).attr('data-id'), $(this));
+            });
+            $(document).on('click', '.exportToKillerEmd', function (e) {
+                e.preventDefault();
+                start(currentProjectID, null);
+            });
         },
         /*Export Import Projects*/
         exportProject         : function () {
