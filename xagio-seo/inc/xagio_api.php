@@ -569,6 +569,11 @@ if (!class_exists('XAGIO_API')) {
             $iTotal         = (int) $wpdb->get_var( "SELECT COUNT(term_id) FROM {$wpdb->prefix}terms" );
 
             foreach ( $rResult as $xagio_i => $row ) {
+                // The admin screens put these into HTML: send them escaped
+                $rResult[ $xagio_i ]['name']        = esc_attr( $row['name'] );
+                $rResult[ $xagio_i ]['description'] = esc_html( $row['description'] );
+                $rResult[ $xagio_i ]['taxonomy']    = esc_attr( $row['taxonomy'] );
+
                 $term = get_term( (int) $row['term_id'] );
                 if ( $term && ! is_wp_error( $term ) ) {
                     $rResult[ $xagio_i ]['schema'] = XAGIO_MODEL_SCHEMA::getSchemas( (int) $row['term_id'], 'term' );

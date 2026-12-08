@@ -641,7 +641,7 @@ let siloUsedIDs = [];
                 let type = $(this).attr('data-type');
                 let text = $(this).attr('data-text');
                 let id   = $(this).attr('data-id');
-                xagioModal("Are you sure?", "Are you sure that you want to remove " + text + "?", function (yes) {
+                xagioModal("Are you sure?", "Are you sure that you want to remove " + xagioEsc(text) + "?", function (yes) {
                     if (yes) {
                         $.post(xagio_data.wp_post, 'action=xagio_delete_page&id=' + id, function (d) {
                             actions.loadSiloPagesPosts();
@@ -662,7 +662,7 @@ let siloUsedIDs = [];
                 let text = $(this).parents('.draggable_operator').attr('data-text');
                 let id   = $(this).parents('.draggable_operator').attr('data-id');
 
-                xagioModal("Are you sure?", "Are you sure that you want to remove <b>" + text + "</b>?", function (yes) {
+                xagioModal("Are you sure?", "Are you sure that you want to remove <b>" + xagioEsc(text) + "</b>?", function (yes) {
                     if (yes) {
                         $.post(xagio_data.wp_post, 'action=xagio_delete_tag&id=' + id, function (d) {
                             actions.loadTagsCategoriesSilo();
@@ -675,7 +675,7 @@ let siloUsedIDs = [];
                 e.preventDefault();
                 let text = $(this).parents('.draggable_operator').attr('data-text');
                 let id   = $(this).parents('.draggable_operator').attr('data-id');
-                xagioModal("Are you sure?", "Are you sure that you want to remove <b>" + text + "</b>?", function (yes) {
+                xagioModal("Are you sure?", "Are you sure that you want to remove <b>" + xagioEsc(text) + "</b>?", function (yes) {
                     if (yes) {
                         $.post(xagio_data.wp_post, 'action=xagio_delete_category&id=' + id, function (d) {
                             actions.loadTagsCategoriesSilo();
@@ -1378,12 +1378,12 @@ let siloUsedIDs = [];
 
                 for (let i = 0; i < d.data.tags.length; i++) {
                     let tag = d.data.tags[i];
-                    tags.append('<div data-xagio-tooltip data-xagio-title="You can drag this tag directly into the SILO Builder." class="draggable_operator" data-id="' + tag.term_id + '" data-type="tag" data-text="' + tag.name + '">' + tag.name + '<i class="flowchart-operator-toggle-visibility xagio-icon xagio-icon-eye-slash"></i><i class="flowchart-operator-remove-tag xagio-icon xagio-icon-close"></i></div>');
+                    tags.append('<div data-xagio-tooltip data-xagio-title="You can drag this tag directly into the SILO Builder." class="draggable_operator" data-id="' + parseInt(tag.term_id, 10) + '" data-type="tag" data-text="' + xagioEsc(tag.name) + '">' + xagioEsc(tag.name) + '<i class="flowchart-operator-toggle-visibility xagio-icon xagio-icon-eye-slash"></i><i class="flowchart-operator-remove-tag xagio-icon xagio-icon-close"></i></div>');
                 }
 
                 for (let i = 0; i < d.data.categories.length; i++) {
                     let cat = d.data.categories[i];
-                    cats.append('<div data-xagio-tooltip data-xagio-title="You can drag this category directly into the SILO Builder." class="draggable_operator" data-id="' + cat.term_id + '" data-type="category" data-text="' + cat.name + '">' + cat.name + '<i class="flowchart-operator-toggle-visibility xagio-icon xagio-icon-eye-slash"></i><i class="flowchart-operator-remove-category xagio-icon xagio-icon-delete"></i></div>');
+                    cats.append('<div data-xagio-tooltip data-xagio-title="You can drag this category directly into the SILO Builder." class="draggable_operator" data-id="' + parseInt(cat.term_id, 10) + '" data-type="category" data-text="' + xagioEsc(cat.name) + '">' + xagioEsc(cat.name) + '<i class="flowchart-operator-toggle-visibility xagio-icon xagio-icon-eye-slash"></i><i class="flowchart-operator-remove-category xagio-icon xagio-icon-delete"></i></div>');
                 }
 
                 actions.initDrag($('.draggable_operator'));
@@ -1528,21 +1528,23 @@ let siloUsedIDs = [];
                         "bSortable": true,
                         "mData"    : 'ID',
                         "mRender"  : function (data, type, row) {
-                            if (row.post_title == '') row.post_title = '<i>– Unnamed –</i>';
+                            // post_title comes HTML-escaped from the server; xagioEsc keeps it so and does not double-encode
+                            let title     = (row.post_title == '') ? '– Unnamed –' : xagioEsc(row.post_title);
+                            let titleHtml = (row.post_title == '') ? '<i>– Unnamed –</i>' : title;
 
                             let attached = ((row.attached !== false && row.attached != 0) ? '<img title="There is a Project Planner group attached to this page/post." class="v3-image-table" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : '');
 
                             return `<div class="table-row-silo-pages">
-                                        <h2>${row.post_title} ${attached}</h2>
+                                        <h2>${titleHtml} ${attached}</h2>
                                         <div class="xagio-flex-space-between">
                                             <div class="post-status">${row.post_status.charAt(0).toUpperCase() + row.post_status.slice(1)}ed</div>
                                             <div class="post-date">${new Date(row.post_date).toUTCString().split(' ').splice(0, 4).join(' ')}</div>
                                         </div>
                                         <div class="table-row-actions">
-                                            <a href='${row.guid}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
+                                            <a href='${xagioEsc(row.guid)}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
                                             <a href='${xagio_data.wp_admin}post.php?post=${row.ID}&action=edit' target='_blank' class='edit'><i class='xagio-icon xagio-icon-edit'></i></a>
-                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${row.post_title}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
-                                            <a href='#' class='silo-add' data-permalink='${row.permalink}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${row.post_title}' data-type='page'><i class='xagio-icon xagio-icon-arrows'></i></a>
+                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
+                                            <a href='#' class='silo-add' data-permalink='${xagioEsc(row.permalink)}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-arrows'></i></a>
                                         </div>
                                     </div>`;
                         }
@@ -1598,24 +1600,26 @@ let siloUsedIDs = [];
                         "bSortable": true,
                         "mData"    : 'post_title',
                         "mRender"  : function (data, type, row) {
-                            if (data == '') data = '<i>– Unnamed –</i>';
+                            // post_title comes HTML-escaped from the server; xagioEsc keeps it so and does not double-encode
+                            let title     = (data == '') ? '– Unnamed –' : xagioEsc(data);
+                            let titleHtml = (data == '') ? '<i>– Unnamed –</i>' : title;
                             let attached = ((row.attached !== false && row.attached !== 0) ? '<img title="There is a Project Planner group attached to this page/post." class="v3-image-table" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : '');
 
                             return `<div class="table-row-silo-pages">
-                                        <h2>${data} ${attached}</h2>
+                                        <h2>${titleHtml} ${attached}</h2>
                                         <div class="xagio-flex-space-between">
                                             <div class="post-status">${row.post_status.charAt(0).toUpperCase() + row.post_status.slice(1)}ed</div>
                                             <div class="post-date">${new Date(row.post_date).toUTCString().split(' ').splice(0, 4).join(' ')}</div>
                                         </div>
                                         <div class="table-row-actions">
-                                            <a href='${row.guid}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
+                                            <a href='${xagioEsc(row.guid)}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
                                             <a href='${xagio_data.wp_admin}post.php?post=${row.ID}&action=edit' target='_blank' class='edit'><i class='xagio-icon xagio-icon-edit'></i></a>
-                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${data}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
-                                            <a href='#' class='silo-add' data-permalink='${row.permalink}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${data}' data-type='page'><i class='xagio-icon xagio-icon-arrows'></i></a>
+                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
+                                            <a href='#' class='silo-add' data-permalink='${xagioEsc(row.permalink)}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-arrows'></i></a>
                                         </div>
                                     </div>`;
 
-                            return "<b class='post-title'>" + data + "</b>" + ((row.attached !== false && row.attached !== 0) ? '<img title="There is a Project Planner group attached to this page/post." class="v3-image-table" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : '')
+                            return "<b class='post-title'>" + titleHtml + "</b>" + ((row.attached !== false && row.attached !== 0) ? '<img title="There is a Project Planner group attached to this page/post." class="v3-image-table" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : '')
 
                                    + '<div class="uk-clearfix uk-margin-small-top"></div>'
 
@@ -1625,7 +1629,7 @@ let siloUsedIDs = [];
 
                                    + "<div class='row-actions'>"
 
-                                   + "<a href='" + row.guid + "' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>"
+                                   + "<a href='" + xagioEsc(row.guid) + "' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>"
 
                                    + " <span>|</span> "
 
@@ -1633,11 +1637,11 @@ let siloUsedIDs = [];
 
                                    + " <span>|</span> "
 
-                                   + "<a href='#' class='silo-trash' data-id='" + row.ID + "' data-text='" + data + "' data-type='page'><i class='xagio-icon xagio-icon-delete uk-text-danger'></i></a>"
+                                   + "<a href='#' class='silo-trash' data-id='" + row.ID + "' data-text='" + title + "' data-type='page'><i class='xagio-icon xagio-icon-delete uk-text-danger'></i></a>"
 
                                    + " <span>|</span> "
 
-                                   + "<a href='#' class='silo-add' data-attached='" + ((row.attached === false || row.attached == 0) ? 0 : row.attached) + "' data-id='" + row.ID + "' data-text='" + data + "' data-type='post'><i class='xagio-icon xagio-icon-arrows'></i> Add</a>"
+                                   + "<a href='#' class='silo-add' data-attached='" + ((row.attached === false || row.attached == 0) ? 0 : row.attached) + "' data-id='" + row.ID + "' data-text='" + title + "' data-type='post'><i class='xagio-icon xagio-icon-arrows'></i> Add</a>"
 
                                    + "</div>";
                         }
@@ -1694,21 +1698,23 @@ let siloUsedIDs = [];
                         "bSortable": true,
                         "mData"    : 'post_title',
                         "mRender"  : function (data, type, row) {
-                            if (data == '') data = '<i>– Unnamed –</i>';
+                            // post_title comes HTML-escaped from the server; xagioEsc keeps it so and does not double-encode
+                            let title     = (data == '') ? '– Unnamed –' : xagioEsc(data);
+                            let titleHtml = (data == '') ? '<i>– Unnamed –</i>' : title;
 
                             let attached = ((row.attached !== false && row.attached != 0) ? '<img title="There is a Project Planner group attached to this page/post." class="v3-image-table" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : '');
 
                             return `<div class="table-row-silo-pages">
-                                        <h2>${data} ${attached}</h2>
+                                        <h2>${titleHtml} ${attached}</h2>
                                         <div class="xagio-flex-space-between">
                                             <div class="post-status">${row.post_status.charAt(0).toUpperCase() + row.post_status.slice(1)}ed</div>
                                             <div class="post-date">${new Date(row.post_date).toUTCString().split(' ').splice(0, 4).join(' ')}</div>
                                         </div>
                                         <div class="table-row-actions">
-                                            <a href='#' class='silo-add-links' data-permalink='${row.permalink}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${data}' data-type='page'><i class='xagio-icon xagio-icon-branch'></i></a>
-                                            <a href='${row.guid}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
+                                            <a href='#' class='silo-add-links' data-permalink='${xagioEsc(row.permalink)}' data-attached='${((row.attached === false || row.attached == 0) ? 0 : row.attached)}' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-branch'></i></a>
+                                            <a href='${xagioEsc(row.guid)}' target='_blank' class='view'><i class='xagio-icon xagio-icon-search'></i></a>
                                             <a href='${xagio_data.wp_admin}post.php?post=${row.ID}&action=edit' target='_blank' class='edit'><i class='xagio-icon xagio-icon-edit'></i></a>
-                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${data}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
+                                            <a href='#' class='silo-trash' data-id='${row.ID}' data-text='${title}' data-type='page'><i class='xagio-icon xagio-icon-delete'></i></a>
                                         </div>
                                     </div>`;
                         },

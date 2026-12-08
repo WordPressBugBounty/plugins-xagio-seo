@@ -660,8 +660,9 @@ jQuery(function ($) {
                 $operator.append('<i class="flowchart-operator-icon fal ' + infos.icon + '"></i>');
             }
 
+            var xagioEscape = (typeof xagioEsc === 'function') ? xagioEsc : function (v) { return $('<div>').text(v === undefined || v === null ? '' : v).html().replace(/"/g, '&quot;').replace(/'/g, '&#039;'); };
             var $operator_title = $('<div class="flowchart-operator-title"></div>');
-            $operator_title.html('<span class="flowchart-operator-title-value" title="' + infos.title + '">' + infos.title + '</span>' + ((infos.hasOwnProperty('attached') && infos.attached !== false && infos.attached !== 0) ? '<img data-xagio-tooltip data-xagio-tooltip-position="bottom" data-xagio-title="This element is connected to the Project Planner group." class="v3-image" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : ''));
+            $operator_title.html('<span class="flowchart-operator-title-value" title="' + xagioEscape(infos.title) + '">' + xagioEscape(infos.title) + '</span>' + ((infos.hasOwnProperty('attached') && infos.attached !== false && infos.attached !== 0) ? '<img data-xagio-tooltip data-xagio-tooltip-position="bottom" data-xagio-title="This element is connected to the Project Planner group." class="v3-image" src="' + xagio_data.plugins_url + 'assets/img/logo-menu-xagio.webp"/>' : ''));
 
             if (infos.hasOwnProperty('subtitle')) {
                 var $operator_title_subtitle = $('<span class="flowchart-operator-subtitle"></span>');
@@ -685,7 +686,7 @@ jQuery(function ($) {
                         if (split[2] != current_domain) {
                             path = infos.permalink;
                         }
-                        var $operator_title_subtitle = $('<span class="flowchart-operator-subtitle"><a title="' + infos.permalink + '" href="' + infos.permalink + '" target="_blank">' + path + '</a></span>');
+                        var $operator_title_subtitle = $('<span class="flowchart-operator-subtitle"><a title="' + xagioEscape(infos.permalink) + '" href="' + xagioEscape(infos.permalink) + '" target="_blank">' + xagioEscape(path) + '</a></span>');
                         $operator_title_subtitle.appendTo($operator_title);
                     }
                 }
@@ -714,7 +715,7 @@ jQuery(function ($) {
             let screenshot = xagio_data.panel_url + '/api/screenshot/' + window.btoa(xagio_data.site_url) + '/' + window.btoa(infos.permalink).replace(/\=/g, '_a_').replace(/\+/g, '_b_').replace(/\//g, '_c_') + '.png';
 
             if (infos.type === 'post' || infos.type === 'page' || infos.type === 'external') {
-                var $operator_screenshot = $('<div style="background:url(' + screenshot + ') no-repeat;" class="flowchart-screenshot"><a data-uk-lightbox data-lightbox-type="image"  class="view-screenshot" href="' + screenshot + '" title="' + infos.title + '"><i class="xagio-icon xagio-icon-search"></i></a></div>');
+                var $operator_screenshot = $('<div style="background:url(' + screenshot + ') no-repeat;" class="flowchart-screenshot"><a data-uk-lightbox data-lightbox-type="image"  class="view-screenshot" href="' + screenshot + '" title="' + xagioEscape(infos.title) + '"><i class="xagio-icon xagio-icon-search"></i></a></div>');
                 $operator_screenshot.appendTo($operator);
             }
 

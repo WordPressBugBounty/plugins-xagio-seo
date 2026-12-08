@@ -5416,7 +5416,7 @@ let cf_template = cf_templates[cf_default_template].data;
 
                 $('.project-groups .groupSelect:checked').each(function () {
                     let group = $(this).parents('.xagio-group');
-                    group_names.push('<li>' + group.data('name') + '</li>');
+                    group_names.push('<li>' + xagioEsc(group.data('name')) + '</li>');
                     ids.push(group.find('[name="group_id"]').val());
                 });
 
@@ -8022,7 +8022,7 @@ let cf_template = cf_templates[cf_default_template].data;
 
                     let group_name = $(this).find('input[name="group_name"]').val();
                     let group_id = $(this).find('input[name="group_id"]').val();
-                    tr.find('.group_name').html(group_name).attr('data-id', group_id);
+                    tr.find('.group_name').html(xagioEsc(group_name)).attr('data-id', group_id);
                     tr.find('.xagio-radio-btn-holder input[type="radio"]').attr('name', `post_or_page_${counter}`);
                     tr.find('.page_selection input[type="radio"]').attr('id', `select_page_${counter}`);
                     tr.find('.page_selection label').attr('for', `select_page_${counter}`);
@@ -8561,14 +8561,14 @@ let cf_template = cf_templates[cf_default_template].data;
 
                 for (let i = 0; i < d.data.tags.length; i++) {
                     let tag = d.data.tags[i];
-                    tags.append('<div class="draggable_operator" data-id="' + tag.name +
-                                '" data-type="tag" data-text="' + tag.name + '">' + tag.name + '</div>');
+                    tags.append('<div class="draggable_operator" data-id="' + xagioEsc(tag.name) +
+                                '" data-type="tag" data-text="' + xagioEsc(tag.name) + '">' + xagioEsc(tag.name) + '</div>');
                 }
 
                 for (let i = 0; i < d.data.categories.length; i++) {
                     let cat = d.data.categories[i];
-                    cats.append('<div class="draggable_operator" data-id="' + cat.term_id +
-                                '" data-type="category" data-text="' + cat.name + '">' + cat.name + '</div>');
+                    cats.append('<div class="draggable_operator" data-id="' + parseInt(cat.term_id, 10) +
+                                '" data-type="category" data-text="' + xagioEsc(cat.name) + '">' + xagioEsc(cat.name) + '</div>');
                 }
 
                 actions.initDrag($('.draggable_operator'));

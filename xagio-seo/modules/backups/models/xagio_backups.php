@@ -669,11 +669,19 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 "customSchedules"
             ]);
 
-            // Schedule backups
-            if (!wp_next_scheduled('xagio_doBackup')) {
-                $backup_date = get_option('XAGIO_BACKUP_DATE');
-                wp_schedule_event(time(), $backup_date, 'xagio_doBackup');
+            // Schedule backups, only while the site is connected to Xagio (doBackup pauses them otherwise)
+            if (XAGIO_LICENSE::isLicenseSet()) {
+                delete_option('XAGIO_BACKUPS_PAUSED_NOTICE');
+                if (!wp_next_scheduled('xagio_doBackup')) {
+                    $backup_date = get_option('XAGIO_BACKUP_DATE');
+                    wp_schedule_event(time(), $backup_date, 'xagio_doBackup');
+                }
             }
+
+            add_action('admin_notices', [
+                'XAGIO_MODEL_BACKUPS',
+                'pausedNotice'
+            ]);
 
             // Set Crons
             add_action("xagio_doBackup", [
@@ -2895,9 +2903,34 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
         }
 
         // Function that handles the overall backup process
+        /**
+         * One-time notice after scheduled backups were paused on a site that is not connected to Xagio
+         */
+        public static function pausedNotice()
+        {
+            if (get_option('XAGIO_BACKUPS_PAUSED_NOTICE') !== 'pending' || !current_user_can('manage_options')) {
+                return;
+            }
+            update_option('XAGIO_BACKUPS_PAUSED_NOTICE', 'shown', false);
+
+            echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__('Xagio backups are paused because this site is not connected to Xagio.', 'xagio-seo') . '</p></div>';
+        }
+
         public static function doBackup($type = "full")
         {
             $createID = isset($_POST['create_id']) ? intval($_POST["create_id"]) : 0;
+
+            // A disconnected site has no backup keys and nobody to report to: stop the schedule instead of failing every run
+            if (!XAGIO_LICENSE::isLicenseSet()) {
+                wp_clear_scheduled_hook('xagio_doBackup');
+                if (get_option('XAGIO_BACKUPS_PAUSED_NOTICE') !== 'shown') {
+                    update_option('XAGIO_BACKUPS_PAUSED_NOTICE', 'pending', false);
+                }
+                return [
+                    'status'  => 'error',
+                    'message' => 'Xagio backups are paused because this site is not connected to Xagio.'
+                ];
+            }
 
             try {
                 // Zipping a whole site in one request takes minutes and a lot of memory.
@@ -3030,7 +3063,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $data["create_id"] = $createID;
             }
 
-            XAGIO_API::apiRequest("backups", "POST", $data);
+            // Only a connected site reports to the panel
+            if (XAGIO_LICENSE::isLicenseSet()) {
+                XAGIO_API::apiRequest("backups", "POST", $data);
+            }
 
             return [
                 "status"  => $status,

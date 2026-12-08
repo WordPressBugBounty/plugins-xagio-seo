@@ -9,6 +9,20 @@ function xagioConnectModal() {
     });
 }
 
+/**
+ * Escape text for HTML (element text or a quoted attribute). Entities already in the text (WordPress stores
+ * "&" in titles as "&amp;") are kept, so a title that was already escaped renders the same.
+ */
+function xagioEsc(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#[xX][0-9a-fA-F]+);)/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
+
 function xagioModal(title = "Confirm", message, callback = false, additionalClass = "") {
     let dialog = jQuery(`<dialog class="xagio-modal ${additionalClass}">`);
 

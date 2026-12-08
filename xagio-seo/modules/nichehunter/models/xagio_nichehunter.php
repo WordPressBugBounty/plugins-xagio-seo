@@ -274,6 +274,12 @@ if (!class_exists('XAGIO_MODEL_NICHEHUNTER')) {
                 'cpm-max'              => floatval( wp_unslash( $_POST['cpm-max'] ?? 1 ) ),
             );
 
+            // Language of the chosen location (e.g. "French"); without it the panel falls back to English
+            $xagio_language = sanitize_text_field( wp_unslash( $_POST['filters']['language'] ?? '' ) );
+            if ( $xagio_language !== '' && $xagio_language !== 'undefined' ) {
+                $xagio_args['filters']['language'] = $xagio_language;
+            }
+
             // Make the API request
             $xagio_output = XAGIO_API::apiRequest('live_database', 'POST', $xagio_args, $xagio_http_code, false);
 

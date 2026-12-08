@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.60
+Stable tag: 7.1.0.61
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -235,6 +235,12 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.61 =
+* 🔒 Security fix: post and page titles, and tag and category names, are escaped in SILO Builder and Project Planner (stored XSS reported by Wordfence, CVE-2026-146616). SILO Builder now also shows titles with an apostrophe in full.
+* 🔧 Fix: Niche Hunter searches in the language of the location you pick (it always searched in English).
+* 🔧 Fix: importing from Yoast or Rank Math no longer overwrites SEO templates and Twitter values you already set, and empty values are skipped.
+* 🔧 Fix: a site that is not connected to Xagio pauses its scheduled backups and shows a notice once, instead of trying to report to Xagio.
+
 = 7.1.0.60 =
 * 🚀 New: Project Planner › Export to Killer EMD. A button on each project and Keywords › Export to Killer EMD send the project's keywords, volume and CPC to the Killer EMD account connected to your Xagio account, as one new saved search. Not connected yet? A dialog takes you to Xagio to connect it. Nothing on your site changes.
 

@@ -62,6 +62,11 @@ if (!class_exists('XAGIO_MODEL_MIGRATION')) {
 
                 $id = $xagio_r['post_id'];
 
+                // An empty Rank Math value carries nothing: never let it blank a Xagio value
+                if (trim((string) $xagio_r['meta_value']) === '') {
+                    continue;
+                }
+
                 // replace %shortcodes% with {shortcode}
                 $xagio_r['meta_value'] = preg_replace('/%([^%]+)%/', '{$1}', $xagio_r['meta_value']);
 
@@ -78,19 +83,29 @@ if (!class_exists('XAGIO_MODEL_MIGRATION')) {
                 }
                 if ($xagio_r['meta_key'] == 'rank_math_facebook_title') {
                     update_post_meta($id, 'XAGIO_SEO_FACEBOOK_TITLE', $xagio_r['meta_value']);
-                    update_post_meta($id, 'XAGIO_SEO_TWITTER_TITLE', $xagio_r['meta_value']);
+                    self::fillIfEmpty($id, 'XAGIO_SEO_TWITTER_TITLE', $xagio_r['meta_value']);
                 }
                 if ($xagio_r['meta_key'] == 'rank_math_facebook_description') {
                     update_post_meta($id, 'XAGIO_SEO_FACEBOOK_DESCRIPTION', $xagio_r['meta_value']);
-                    update_post_meta($id, 'XAGIO_SEO_TWITTER_DESCRIPTION', $xagio_r['meta_value']);
+                    self::fillIfEmpty($id, 'XAGIO_SEO_TWITTER_DESCRIPTION', $xagio_r['meta_value']);
                 }
                 if ($xagio_r['meta_key'] == 'rank_math_facebook_image') {
                     update_post_meta($id, 'XAGIO_SEO_FACEBOOK_IMAGE', $xagio_r['meta_value']);
-                    update_post_meta($id, 'XAGIO_SEO_TWITTER_IMAGE', $xagio_r['meta_value']);
+                    self::fillIfEmpty($id, 'XAGIO_SEO_TWITTER_IMAGE', $xagio_r['meta_value']);
                 }
             }
 
             update_option('XAGIO_MIGRATE_RANKMATH', true);
+        }
+
+        /**
+         * Rank Math shares its Facebook values with Twitter: use them only where Xagio has no Twitter value yet
+         */
+        private static function fillIfEmpty($post_id, $meta_key, $value)
+        {
+            if (trim((string) get_post_meta($post_id, $meta_key, true)) === '') {
+                update_post_meta($post_id, $meta_key, $value);
+            }
         }
 
         public static function migration_YOAST()
@@ -102,42 +117,12 @@ if (!class_exists('XAGIO_MODEL_MIGRATION')) {
 
             foreach ($results as $xagio_r) {
 
-                // Array mapping fields from the first list to the replacements from the second list
-                $fieldMappings = [
-                    'date'               => 'date',
-                    'title'              => 'title',
-                    'parent_title'       => 'parent_title',
-                    'archive_title'      => '',                // No direct mapping provided
-                    'sitename'           => 'sitename',
-                    'sitedesc'           => 'tagline',
-                    'excerpt'            => 'excerpt',
-                    'excerpt_only'       => '',                // No direct mapping provided
-                    'tag'                => 'tag',
-                    'category'           => 'category',
-                    'primary_category'   => 'category_primary',
-                    'category_description' => '',              // No direct mapping provided
-                    'tag_description'    => '',                // No direct mapping provided
-                    'term_description'   => '',                // No direct mapping provided
-                    'term_title'         => 'term_title',
-                    'searchphrase'       => 'search_query',
-                    'sep'                => 'sep',
-                    'pt_single'          => '',                // No direct mapping provided
-                    'pt_plural'          => '',                // No direct mapping provided
-                    'modified'           => '',                // No direct mapping provided
-                    'id'                 => '',                // No direct mapping provided
-                    'name'               => 'author_name',
-                    'user_description'   => '',                // No direct mapping provided
-                    'page'               => 'page',
-                    'pagetotal'          => '',                // No direct mapping provided
-                    'pagenumber'         => '',                // No direct mapping provided
-                    'caption'            => '',                // No direct mapping provided
-                    'focuskw'            => '',                // No direct mapping provided
-                    'term404'            => ''                 // No direct mapping provided
-                ];
-
-                foreach ($fieldMappings as $from => $to) {
-                    $xagio_r['meta_value'] = str_replace('%%' . $from . '%%', '{' . $to . '}', $xagio_r['meta_value']);
+                // An empty Yoast value carries nothing: never let it blank a Xagio value
+                if (trim((string) $xagio_r['meta_value']) === '') {
+                    continue;
                 }
+
+                $xagio_r['meta_value'] = self::yoastVars($xagio_r['meta_value']);
 
                 if ($xagio_r['meta_key'] == '_yoast_wpseo_title') {
                     $id = $xagio_r['post_id'];
@@ -186,44 +171,114 @@ if (!class_exists('XAGIO_MODEL_MIGRATION')) {
             // Do the settings migration
             $yoast_settings = get_option('wpseo_titles');
 
+            if (!is_array($yoast_settings)) {
+                $yoast_settings = [];
+            }
+
             // Container Arrays
             $ps_seo_post_types = get_option('XAGIO_SEO_DEFAULT_POST_TYPES');
             $ps_seo_taxonomies = get_option('XAGIO_SEO_DEFAULT_TAXONOMIES');
+            if (!is_array($ps_seo_post_types)) {
+                $ps_seo_post_types = [];
+            }
+            if (!is_array($ps_seo_taxonomies)) {
+                $ps_seo_taxonomies = [];
+            }
 
-            $ps_seo_post_types['post'] = [
-                'title'       => str_replace('%page%', '', $yoast_settings['title-post']),
-                'description' => $yoast_settings['metadesc-post'],
-                'nofollow'    => $yoast_settings['noindex-post'],
-            ];
-
-            $ps_seo_post_types['page'] = [
-                'title'       => str_replace('%page%', '', $yoast_settings['title-page']),
-                'description' => $yoast_settings['metadesc-page'],
-                'nofollow'    => $yoast_settings['noindex-page'],
-            ];
-
-            $ps_seo_taxonomies['category'] = [
-                'title'       => str_replace('%page%', '', $yoast_settings['title-tax-category']),
-                'description' => $yoast_settings['metadesc-tax-category'],
-                'nofollow'    => $yoast_settings['noindex-tax-category'],
-            ];
-
-            $ps_seo_taxonomies['post_tag'] = [
-                'title'       => str_replace('%page%', '', $yoast_settings['title-tax-post_tag']),
-                'description' => $yoast_settings['metadesc-tax-post_tag'],
-                'nofollow'    => $yoast_settings['noindex-tax-post_tag'],
-            ];
-
-            $ps_seo_taxonomies['post_format'] = [
-                'title'       => str_replace('%page%', '', $yoast_settings['title-tax-post_format']),
-                'description' => $yoast_settings['metadesc-tax-post_format'],
-                'nofollow'    => $yoast_settings['noindex-tax-post_format'],
-            ];
+            // Fill in only what Yoast has and Xagio does not: templates the user already set stay as they are
+            // (an entry that would stay empty is not created, so Xagio's own defaults can still fill it later)
+            foreach (['post', 'page'] as $xagio_type) {
+                $xagio_merged = self::mergeYoastTemplate($ps_seo_post_types[$xagio_type] ?? [], $yoast_settings, $xagio_type);
+                if (!empty($xagio_merged) || isset($ps_seo_post_types[$xagio_type])) {
+                    $ps_seo_post_types[$xagio_type] = $xagio_merged;
+                }
+            }
+            foreach (['category', 'post_tag', 'post_format'] as $xagio_tax) {
+                $xagio_merged = self::mergeYoastTemplate($ps_seo_taxonomies[$xagio_tax] ?? [], $yoast_settings, 'tax-' . $xagio_tax);
+                if (!empty($xagio_merged) || isset($ps_seo_taxonomies[$xagio_tax])) {
+                    $ps_seo_taxonomies[$xagio_tax] = $xagio_merged;
+                }
+            }
 
             update_option('XAGIO_SEO_DEFAULT_POST_TYPES', $ps_seo_post_types);
             update_option('XAGIO_SEO_DEFAULT_TAXONOMIES', $ps_seo_taxonomies);
             update_option('XAGIO_MIGRATE_YOAST', true);
 
+        }
+
+        /**
+         * Yoast %%var%% to Xagio {var}
+         */
+        private static function yoastVars($xagio_value)
+        {
+            // Array mapping fields from the first list to the replacements from the second list
+            $fieldMappings = [
+                'date'               => 'date',
+                'title'              => 'title',
+                'parent_title'       => 'parent_title',
+                'archive_title'      => '',                // No direct mapping provided
+                'sitename'           => 'sitename',
+                'sitedesc'           => 'tagline',
+                'excerpt'            => 'excerpt',
+                'excerpt_only'       => '',                // No direct mapping provided
+                'tag'                => 'tag',
+                'category'           => 'category',
+                'primary_category'   => 'category_primary',
+                'category_description' => '',              // No direct mapping provided
+                'tag_description'    => '',                // No direct mapping provided
+                'term_description'   => '',                // No direct mapping provided
+                'term_title'         => 'term_title',
+                'searchphrase'       => 'search_query',
+                'sep'                => 'sep',
+                'pt_single'          => '',                // No direct mapping provided
+                'pt_plural'          => '',                // No direct mapping provided
+                'modified'           => '',                // No direct mapping provided
+                'id'                 => '',                // No direct mapping provided
+                'name'               => 'author_name',
+                'user_description'   => '',                // No direct mapping provided
+                'page'               => 'page',
+                'pagetotal'          => '',                // No direct mapping provided
+                'pagenumber'         => '',                // No direct mapping provided
+                'caption'            => '',                // No direct mapping provided
+                'focuskw'            => '',                // No direct mapping provided
+                'term404'            => ''                 // No direct mapping provided
+            ];
+
+            foreach ($fieldMappings as $from => $to) {
+                $xagio_value = str_replace('%%' . $from . '%%', '{' . $to . '}', $xagio_value);
+            }
+
+            return $xagio_value;
+        }
+
+        /**
+         * Yoast's title/description/noindex for one post type or taxonomy ($yoast_key "post", "tax-category"),
+         * written into Xagio's template only where Xagio has nothing yet.
+         */
+        private static function mergeYoastTemplate($xagio_template, $yoast_settings, $yoast_key)
+        {
+            if (!is_array($xagio_template)) {
+                $xagio_template = [];
+            }
+
+            $fields = [
+                'XAGIO_SEO_TITLE'       => 'title-' . $yoast_key,
+                'XAGIO_SEO_DESCRIPTION' => 'metadesc-' . $yoast_key,
+            ];
+            foreach ($fields as $xagio_field => $yoast_field) {
+                $yoast_value = trim(str_replace('%%page%%', '', (string) ($yoast_settings[$yoast_field] ?? '')));
+                if ($yoast_value === '' || trim((string) ($xagio_template[$xagio_field] ?? '')) !== '') {
+                    continue;
+                }
+                $xagio_template[$xagio_field] = self::yoastVars($yoast_value);
+            }
+
+            // Noindex only if Xagio's switch was never saved; an "off" the user chose stays off
+            if (!array_key_exists('XAGIO_SEO_ROBOTS', $xagio_template) && !empty($yoast_settings['noindex-' . $yoast_key])) {
+                $xagio_template['XAGIO_SEO_ROBOTS'] = 1;
+            }
+
+            return $xagio_template;
         }
 
         public static function migration_AIO()
