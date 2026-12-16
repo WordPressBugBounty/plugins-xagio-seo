@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.61
+Stable tag: 7.1.0.64
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -229,12 +229,29 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 #### Q: How often is Xagio updated?
 **A:** We release updates **regularly** to improve performance, add features, and keep compatibility with the latest WordPress versions.
 
+#### Q: My server runs nginx. Is there anything to set up for backups?
+**A:** Usually not. Backups are stored in a folder above your website's public folder, where no web address leads, and you download them from WordPress. If your host does not let WordPress write there, they go into a hidden folder with a secret name in uploads. On nginx you can close that folder as well: add this inside your site's `server { }` block and reload nginx (or ask your host to).
+`location ~ /\.xagio-backups- { deny all; }`
+
 == Screenshots ==
 1. Dashboard
 2. Project Planner
 3. Projects
 
 == Changelog ==
+= 7.1.0.64 =
+* 🔒 Security: backups are now stored above the public folder of the website, where no web address leads, instead of in the plugin's folder. Where the host does not allow that, they go into a hidden folder with a secret name in uploads. Backups still in the old folder are moved.
+* 🔒 Security: a backup uploaded to restore it, and the copy of a website made while cloning, no longer pass through a public folder.
+* ⚙️ Local backups now survive a plugin update, and are deleted when the plugin is deleted.
+* 🐞 Fix: a backup whose upload to the cloud fails or is interrupted no longer stays on the server.
+
+= 7.1.0.63 =
+* 🐞 Fix: a website updated from version 6.x lost its connection to the Xagio panel until it was connected again by hand. It now reconnects by itself, also if it was updated earlier.
+* 🐞 Fix: the Xagio panel can connect to websites that WordPress does not see as https (plain http, or https ended by a proxy).
+
+= 7.1.0.62 =
+* 🔒 Security: database backup files that much older versions of the plugin (5.x and 6.x) left in the website root are now removed automatically after the update, like those of later versions already were.
+
 = 7.1.0.61 =
 * 🔒 Security fix: post and page titles, and tag and category names, are escaped in SILO Builder and Project Planner (stored XSS reported by Wordfence, CVE-2026-146616). SILO Builder now also shows titles with an apostrophe in full.
 * 🔧 Fix: Niche Hunter searches in the language of the location you pick (it always searched in English).

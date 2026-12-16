@@ -121,7 +121,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                     <p class="xagio-text-info">A list of locally stored backups on this server for this website. They are removed automatically after 72 hours.</p>
 
                     <div class="backups"><?php
-                        $xagio_backups  = glob(XAGIO_PATH . '/backups/*_full_*.zip');
+                        $xagio_backups  = XAGIO_MODEL_BACKUPS::listBackups('full');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort
@@ -164,7 +164,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                         endforeach;
                         endif;
 
-                        $xagio_backups      = glob(XAGIO_PATH . '/backups/*_files_*.zip');
+                        $xagio_backups      = XAGIO_MODEL_BACKUPS::listBackups('files');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort
@@ -212,7 +212,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                             endforeach;
                         endif;
 
-                        $xagio_backups      = glob(XAGIO_PATH . '/backups/*_mysql_*.zip');
+                        $xagio_backups      = XAGIO_MODEL_BACKUPS::listBackups('mysql');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort
@@ -318,7 +318,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                     <p class="xagio-text-info">A list of locally stored backups on this server for this website. They are removed automatically after 72 hours.</p>
 
                     <div class="backups"><?php
-                        $xagio_backups  = glob(XAGIO_PATH . '/backups/*_full_*.zip');
+                        $xagio_backups  = XAGIO_MODEL_BACKUPS::listBackups('full');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort
@@ -361,7 +361,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                         endforeach;
                         endif;
 
-                        $xagio_backups      = glob(XAGIO_PATH . '/backups/*_files_*.zip');
+                        $xagio_backups      = XAGIO_MODEL_BACKUPS::listBackups('files');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort
@@ -409,7 +409,7 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                             endforeach;
                         endif;
 
-                        $xagio_backups      = glob(XAGIO_PATH . '/backups/*_mysql_*.zip');
+                        $xagio_backups      = XAGIO_MODEL_BACKUPS::listBackups('mysql');
                         if (!empty($xagio_backups)):
 
                             // Sort backups by date created using usort

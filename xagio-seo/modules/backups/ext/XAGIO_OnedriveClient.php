@@ -290,6 +290,7 @@ if (!class_exists('XAGIO_OnedriveClient')) {
          */
         public static function processUploadQueue($source_file, $upload_url, $offset, $file_size, $createID)
         {
+            $source_file = XAGIO_MODEL_BACKUPS::currentPath($source_file);
             $chunk_size = self::UPLOAD_CHUNK_SIZE;
 
             // Ensure the file still exists. If it is gone, remove every event for it so this

@@ -289,6 +289,7 @@ if (!class_exists('XAGIO_DropboxClient')) {
          */
         public static function processUploadQueue($source_file, $session_id, $offset, $file_size, $createID, $remote_file)
         {
+            $source_file = XAGIO_MODEL_BACKUPS::currentPath($source_file);
             $chunk_size = self::UPLOAD_CHUNK_SIZE;
 
             // Ensure the file still exists. If it is gone, remove every event for it so this

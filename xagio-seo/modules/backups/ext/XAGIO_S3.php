@@ -608,6 +608,7 @@ if (!class_exists('XAGIO_S3')) {
          */
         public static function processUploadQueue($local_path, $xagio_key, $uploadId, $offset, $file_size, $createID, $parts)
         {
+            $local_path = XAGIO_MODEL_BACKUPS::currentPath($local_path);
             $chunk_size = self::UPLOAD_CHUNK_SIZE;
 
             // Ensure the file exists. If it is gone, remove every event for it so this

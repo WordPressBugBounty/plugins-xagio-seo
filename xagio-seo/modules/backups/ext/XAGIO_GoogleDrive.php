@@ -321,6 +321,7 @@ if (!class_exists('XAGIO_GoogleDrive')) {
          */
         public static function processUploadQueue($source_file, $sessionUri, $offset, $file_size, $createID)
         {
+            $source_file = XAGIO_MODEL_BACKUPS::currentPath($source_file);
             $chunk_size = self::UPLOAD_CHUNK_SIZE;
             $mimeType   = 'application/zip';
 

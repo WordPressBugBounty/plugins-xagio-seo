@@ -42,6 +42,106 @@ if (!class_exists('XAGIO_API')) {
                 'themeSwitch'
             ]);
 
+            // Sites that come from 6.x still hold the old key, which 7.x does not accept
+            if (self::needsPanelKeyRepair()) {
+                add_action('shutdown', [
+                    'XAGIO_API',
+                    'repairPanelKey'
+                ]);
+            }
+
+        }
+
+        /**
+         * WordPress refuses application passwords where it does not see https: plain http sites, and sites behind a
+         * proxy that ends https. There the panel's own password, and no other, is checked here. A site that turned
+         * application passwords off by the WordPress filter stays closed.
+         */
+        private static function checkPanelPassword($username, $password)
+        {
+            if (is_ssl() || !apply_filters('wp_is_application_passwords_available', true)) {
+                return false;
+            }
+
+            // WordPress also asks for this permission inside a batch request, whose other parts would then run as this user
+            $route = isset($GLOBALS['wp']->query_vars['rest_route']) ? $GLOBALS['wp']->query_vars['rest_route'] : '';
+            if (strpos($route, '/xagio-seo/v1/') !== 0) {
+                return false;
+            }
+
+            $user = get_user_by('login', $username);
+            if (!$user || !apply_filters('wp_is_application_passwords_available_for_user', true, $user)) {
+                return false;
+            }
+
+            $app_passwords = get_user_meta($user->ID, '_application_passwords', true);
+            foreach (is_array($app_passwords) ? $app_passwords : [] as $item) {
+                if (isset($item['name'], $item['password']) && $item['name'] === 'XAGIO_API' && wp_check_password($password, $item['password'])) {
+                    return $user;
+                }
+            }
+
+            return false;
+        }
+
+        /**
+         * 6.x stored an md5 as API key. 7.x only accepts an application password, so until the site has one and the
+         * panel knows it, the panel cannot reach the site. XAGIO_API_UNREGISTERED: created, not yet saved by the panel.
+         */
+        private static function needsPanelKeyRepair()
+        {
+            return XAGIO_CONNECTED && (self::isOldApiKey(get_option('XAGIO_API')) || get_option('XAGIO_API_UNREGISTERED'));
+        }
+
+        private static function isOldApiKey($key)
+        {
+            return is_string($key) && preg_match('/^[a-f0-9]{32}$/', $key) === 1;
+        }
+
+        /**
+         * Runs after the page is sent. At most one attempt an hour, and never two at once: two requests creating a
+         * password each would leave the panel with the wrong one.
+         */
+        public static function repairPanelKey()
+        {
+            global $wpdb;
+
+            $lock = 'xagio_api_repair_lock';
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name = %s AND CAST(option_value AS UNSIGNED) < %d", $lock, time() - HOUR_IN_SECONDS));
+            $locked = $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $lock, time()));
+            if (!$locked) {
+                return;
+            }
+
+            // Read past the cache: another request may have finished since this one started
+            $key     = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'XAGIO_API'));
+            $pending = $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'XAGIO_API_UNREGISTERED'));
+
+            if (self::isOldApiKey($key)) {
+                update_option('XAGIO_API_UNREGISTERED', 1);
+                $key = self::getAPIKey(true);
+            } else if (!$pending) {
+                return;
+            }
+
+            if (empty($key)) {
+                return;
+            }
+
+            if (function_exists('fastcgi_finish_request')) {
+                fastcgi_finish_request();
+            }
+
+            // /api/license does not change the key of a site the panel already knows, this endpoint does
+            $http_code = 0;
+            self::apiRequest('migrate_license', 'POST', [
+                'api_key'    => $key,
+                'admin_post' => XAGIO_MODEL_SETTINGS::getApiUrl()
+            ], $http_code);
+
+            if ((int) $http_code === 200) {
+                delete_option('XAGIO_API_UNREGISTERED');
+            }
         }
 
         public static function checkAllInOneSecurityAndEnableAppPasswords()
@@ -258,6 +358,8 @@ if (!class_exists('XAGIO_API')) {
                         );
                     }
                     $user = $app_user;
+                } else if ($panel_user = self::checkPanelPassword($username, $password)) {
+                    $user = $panel_user;
                 } else {
                     return new WP_Error(
                         'authentication_failed', 'Invalid username or password (normal credentials).', ['status' => 401]
@@ -1588,10 +1690,10 @@ if (!class_exists('XAGIO_API')) {
             $backup_name = !empty($request->get_param('backup_name')) ? sanitize_file_name(wp_unslash($request->get_param('backup_name'))) : '';
 
             // Construct the backup path
-            $backup_path = XAGIO_PATH . DIRECTORY_SEPARATOR . 'backups' . DIRECTORY_SEPARATOR . $backup_name;
+            $backup_path = XAGIO_MODEL_BACKUPS::findBackup($backup_name);
 
-            // Check if the backup file exists and is a file
-            if (!empty($backup_name) && file_exists($backup_path) && is_file($backup_path)) {
+            // Check if the backup file exists
+            if ($backup_path) {
                 wp_delete_file($backup_path);
                 xagio_json('success', 'Successfully removed backup file!');
             } else {

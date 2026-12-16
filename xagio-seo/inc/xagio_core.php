@@ -97,6 +97,9 @@ if (!class_exists('XAGIO_CORE')) {
             // Update tables
             XAGIO_CORE::loadModels('removeTable');
 
+            // Backups lie outside the plugin folder, so WordPress does not delete them with it
+            XAGIO_MODEL_BACKUPS::deleteAllBackups();
+
             // Clean up RingRobin integration options
             if (class_exists('XAGIO_RINGROBIN')) {
                 XAGIO_RINGROBIN::removeTable();

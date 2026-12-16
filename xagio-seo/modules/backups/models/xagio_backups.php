@@ -11,16 +11,251 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
         // Shared lock held while this request owns temp files; null when it owns none
         private static $tempLock = null;
 
+        const NO_FOLDER = 'There is no folder where backups can be stored. Make sure that the uploads folder is writable.';
+
         private static $tempWorkStarted = false;
         private static $tempHandlersRegistered = false;
 
+        // Folder of this site's backups, see backupDir(); null until it was looked up
+        private static $backupDir = null;
+
+        // Folder names hosts use for the public part of an account
+        const WEB_ROOT_NAMES = ['public_html', 'public', 'htdocs', 'httpdocs', 'httpsdocs', 'html', 'www', 'web', 'webroot', 'wwwroot'];
+
         /**
-         * Returns an unguessable path inside backups/ that is deleted when the request ends, however it ends.
+         * Backups live above the web root, where no URL leads. Only where PHP can't write there do they go into a
+         * hidden folder in uploads, closed for Apache by .htaccess and for nginx by its permissions (when nginx runs
+         * as another user than PHP) and by its secret name.
+         *
+         * WP-CLI may be allowed to write where the web server is not, so it uses the folder the web requests chose.
+         */
+        public static function backupDir()
+        {
+            if (self::$backupDir === null) {
+                if (PHP_SAPI === 'cli') {
+                    foreach (self::knownFolders() as $folder) {
+                        if (@is_writable($folder)) {
+                            self::$backupDir = $folder;
+                            return $folder;
+                        }
+                    }
+                }
+
+                $folders         = self::privateFolders();
+                self::$backupDir = self::uploadsFolder();
+                foreach ($folders as $folder) {
+                    if (@is_dir($folder) ? @is_writable($folder) : @is_writable(dirname($folder))) {
+                        self::$backupDir = $folder;
+                        break;
+                    }
+                }
+            }
+            return self::$backupDir;
+        }
+
+        // Same as backupDir(), but the folder exists and is closed. False when there is nowhere to put a backup
+        public static function makeBackupDir()
+        {
+            $folders = array_unique(array_merge([self::backupDir()], self::privateFolders(), [self::uploadsFolder()]));
+            foreach ($folders as $folder) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                if (!@is_dir($folder) && !@mkdir($folder, 0700)) {
+                    continue;
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+                if (!@is_writable($folder)) {
+                    continue;
+                }
+                self::$backupDir = $folder;
+                self::protectBackupFolder($folder);
+                self::rememberFolder($folder);
+                return $folder;
+            }
+            return false;
+        }
+
+        /**
+         * Folders used so far, the current one first. The place can change (new salts, new permissions), and the old one
+         * must still be found. The option travels with the database into a clone, hence the check on the path.
+         */
+        private static function knownFolders()
+        {
+            $known = get_option('XAGIO_BACKUP_FOLDERS');
+            if (!is_array($known) || !isset($known['site'], $known['folders']) || $known['site'] !== ABSPATH || !is_array($known['folders'])) {
+                return [];
+            }
+            return array_filter($known['folders'], function ($folder) {
+                return is_string($folder) && strpos(basename($folder), 'xagio-backups-') !== false && @is_dir($folder);
+            });
+        }
+
+        private static function rememberFolder($folder)
+        {
+            $known   = array_values(self::knownFolders());
+            $folders = PHP_SAPI === 'cli' ? array_merge($known, [$folder]) : array_merge([$folder], $known);
+            $folders = array_values(array_unique($folders));
+            if ($folders !== $known) {
+                update_option('XAGIO_BACKUP_FOLDERS', ['site' => ABSPATH, 'folders' => $folders]);
+            }
+        }
+
+        private static function privateFolders()
+        {
+            $root = rtrim(wp_normalize_path(ABSPATH), '/');
+
+            // WordPress in a subfolder of the site: one level above it is still public
+            $subfolder = trim((string) wp_parse_url(site_url(), PHP_URL_PATH), '/');
+            if ($subfolder !== '' && substr($root, -strlen('/' . $subfolder)) === '/' . $subfolder) {
+                $root = substr($root, 0, -strlen('/' . $subfolder));
+            }
+            if (!empty($_SERVER['DOCUMENT_ROOT'])) {
+                $documentRoot = sanitize_text_field(wp_unslash($_SERVER['DOCUMENT_ROOT']));
+                foreach ([$documentRoot, (string) @realpath($documentRoot)] as $public) {
+                    $public = rtrim(wp_normalize_path($public), '/');
+                    if ($public !== '' && strpos($root . '/', $public . '/') === 0) {
+                        $root = $public;
+                    }
+                }
+            }
+
+            // An addon domain lies inside the public folder of the main one, so keep going up until it is private
+            $parent = dirname($root);
+            for ($level = 0; $level < 3 && self::looksPublic($parent); $level++) {
+                $parent = dirname($parent);
+            }
+            if ($parent === dirname($parent) || self::looksPublic($parent)) {
+                return [];
+            }
+
+            $name    = '/xagio-backups-' . substr(hash('sha256', wp_normalize_path(ABSPATH)), 0, 16);
+            $folders = [];
+            // Hosts that lock PHP into the web root (HestiaCP) leave this folder open for exactly this
+            if (@is_dir($parent . '/private')) {
+                $folders[] = $parent . '/private' . $name;
+            }
+            $folders[] = $parent . $name;
+
+            return $folders;
+        }
+
+        private static function looksPublic($folder)
+        {
+            if (in_array(strtolower(basename($folder)), self::WEB_ROOT_NAMES, true)) {
+                return true;
+            }
+            foreach (['index.php', 'index.html', 'index.htm', '.htaccess', 'wp-load.php'] as $file) {
+                if (@file_exists($folder . '/' . $file)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static function uploadsFolder()
+        {
+            $uploads = wp_upload_dir(null, false);
+            return rtrim($uploads['basedir'], '/\\') . '/.xagio-backups-' . hash_hmac('sha256', 'xagio-backups', wp_salt('auth'));
+        }
+
+        // Places that held backups before: the plugin folder, uploads once a private folder is possible, other known ones
+        private static function oldFolders()
+        {
+            $folders = array_unique(array_merge([XAGIO_PATH . '/backups', self::uploadsFolder()], self::knownFolders()));
+            return array_filter($folders, function ($folder) {
+                return $folder !== self::backupDir() && @is_dir($folder);
+            });
+        }
+
+        /**
+         * Moves finished backups into backupDir() and removes the old folder. Uploads still waiting in cron refer to
+         * the old path; currentPath() finds them again.
+         */
+        private static function moveOldBackups()
+        {
+            foreach (self::oldFolders() as $folder) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                $lock       = @fopen($folder . '/index.html', 'c');
+                $wouldBlock = 0;
+                if ($lock && !flock($lock, LOCK_EX | LOCK_NB, $wouldBlock) && $wouldBlock) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    fclose($lock);
+                    continue; // A backup is running
+                }
+
+                $backups = self::backupsIn($folder);
+                $target  = empty($backups) ? false : self::makeBackupDir();
+                foreach ($target && $target !== $folder ? $backups : [] as $path) {
+                    $time = @filemtime($path);
+                    // To another disk this is a copy, which may die halfway: it gets its real name only when complete
+                    $partial = $target . '/tmp_' . bin2hex(random_bytes(32)) . '.zip';
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+                    if (@rename($path, $partial) && @rename($partial, $target . '/' . basename($path)) && $time) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch
+                        @touch($target . '/' . basename($path), $time);
+                    }
+                }
+
+                foreach (array_merge(glob($folder . '/tmp_*') ?: [], glob($folder . '/*.zip.*') ?: []) as $path) {
+                    self::removePath($path);
+                }
+
+                if (!array_diff(@scandir($folder) ?: ['unreadable'], ['.', '..', 'index.html', '.htaccess'])) {
+                    self::removePath($folder);
+                }
+                if ($lock) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    fclose($lock);
+                }
+            }
+        }
+
+        // The current place of a backup that may have been moved since its path was written down
+        public static function currentPath($path)
+        {
+            if (file_exists($path)) {
+                return $path;
+            }
+            $found = self::findBackup(basename((string) $path));
+            return $found ? $found : $path;
+        }
+
+        public static function findBackup($name)
+        {
+            foreach (self::localBackups() as $path) {
+                if (basename($path) === $name) {
+                    return $path;
+                }
+            }
+            return false;
+        }
+
+        // Local backups of one type (full, files or mysql), newest first
+        public static function listBackups($type)
+        {
+            $backups = array_filter(self::localBackups(), function ($path) use ($type) {
+                return strpos(basename($path), '_' . $type . '_') !== false;
+            });
+            usort($backups, function ($a, $b) {
+                return filemtime($b) - filemtime($a);
+            });
+            return $backups;
+        }
+
+        public static function deleteAllBackups()
+        {
+            foreach (array_merge([self::backupDir()], self::oldFolders()) as $folder) {
+                self::removePath($folder);
+            }
+        }
+
+        /**
+         * Returns an unguessable path in the backup folder that is deleted when the request ends, however it ends.
          * The name must stay out of the *_full_*, *_files_* and *_mysql_* patterns the backups page lists.
          */
         public static function tempPath($suffix = '')
         {
-            $path = XAGIO_PATH . '/backups/tmp_' . bin2hex(random_bytes(32)) . $suffix;
+            self::beginTempWork();
+            $path = self::backupDir() . '/tmp_' . bin2hex(random_bytes(32)) . $suffix;
             self::guardTemp($path);
             return $path;
         }
@@ -86,10 +321,13 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
          */
         public static function sweepTemp()
         {
-            $folder = XAGIO_PATH . '/backups';
+            self::moveOldBackups();
+
+            $folder = self::backupDir();
 
             $stale = array_merge(
                 glob($folder . '/tmp_*') ?: [],
+                self::abandonedClones(),
                 // ZipArchive's unfinished output files
                 glob($folder . '/*.zip.*') ?: [],
                 glob(ABSPATH . 'mysql.zip.*') ?: []
@@ -105,7 +343,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $stale[] = ABSPATH . 'mysql.zip';
             }
 
-            $stale = array_merge($stale, self::expiredBackups());
+            $stale = array_merge($stale, self::expiredBackups(), self::abandonedUploads());
 
             if (empty($stale)) {
                 return;
@@ -138,11 +376,62 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
         }
 
-        // Finished archives in backups/, whether made by doCloneBackup or doBackup
+        // A new empty folder for a copy of another site, which holds that site's wp-config.php and database
+        public static function makeCloneFolder()
+        {
+            $folder = self::makeBackupDir();
+            if ($folder) {
+                $folder .= '/clone_' . bin2hex(random_bytes(32));
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                if (@mkdir($folder, 0700)) {
+                    return $folder;
+                }
+            }
+            return false;
+        }
+
+        public static function isCloneFolder($path)
+        {
+            return dirname($path) === self::backupDir() && preg_match('/^clone_[0-9a-f]{64}$/', basename($path)) === 1 && is_dir($path);
+        }
+
+        // Copies of another site wait here between two steps of a clone, so only their age tells that nobody needs them
+        private static function abandonedClones()
+        {
+            return array_filter(glob(self::backupDir() . '/clone_*') ?: [], function ($path) {
+                return @filemtime($path) < time() - 6 * HOUR_IN_SECONDS;
+            });
+        }
+
+        // Archives made for cloud storage whose upload died with its request, so that finishUpload() never ran
+        private static function abandonedUploads()
+        {
+            $abandoned = array_filter(self::localBackups(), function ($path) {
+                return preg_match('/_backup_(full|files|mysql)_/', basename($path)) && @filemtime($path) < time() - HOUR_IN_SECONDS;
+            });
+            if (empty($abandoned)) {
+                return [];
+            }
+            $queued = self::queuedUploads();
+            return array_filter($abandoned, function ($path) use ($queued) {
+                return !isset($queued[basename($path)]);
+            });
+        }
+
+        // Finished archives, whether made by doCloneBackup or doBackup; old folders only if moving failed
         private static function localBackups()
         {
             $backups = [];
-            foreach (glob(XAGIO_PATH . '/backups/*.zip') ?: [] as $path) {
+            foreach (array_merge([self::backupDir()], self::oldFolders()) as $folder) {
+                $backups = array_merge($backups, self::backupsIn($folder));
+            }
+            return $backups;
+        }
+
+        private static function backupsIn($folder)
+        {
+            $backups = [];
+            foreach (glob($folder . '/*.zip') ?: [] as $path) {
                 if (self::isBackupName(basename($path))) {
                     $backups[] = $path;
                 }
@@ -209,17 +498,17 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             return $expired;
         }
 
-        /**
-         * Apache and LiteSpeed obey this. nginx and IIS do not read it, and we can't change their
-         * configuration from a plugin, so there the only protection is that the file name is secret.
-         * That is why only administrators ever get to see the name.
-         */
-        private static function protectBackupFolder()
+        // Only matters for the folder in uploads, but costs nothing elsewhere. nginx does not read .htaccess
+        private static function protectBackupFolder($folder)
         {
-            $htaccess = XAGIO_PATH . '/backups/.htaccess';
-            if (!file_exists($htaccess)) {
-                xagio_file_put_contents(
-                    $htaccess,
+            if (!file_exists($folder . '/index.html')) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                @file_put_contents($folder . '/index.html', 'Access Denied');
+            }
+            if (!file_exists($folder . '/.htaccess')) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                @file_put_contents(
+                    $folder . '/.htaccess',
                     "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n"
                 );
             }
@@ -253,9 +542,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
         // Runs on activation and on every version change
         public static function createTable()
         {
-            if (is_dir(XAGIO_PATH . '/backups')) {
-                self::protectBackupFolder();
-            }
+            self::moveOldBackups();
             self::rotateBackupNames();
         }
 
@@ -301,8 +588,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
             delete_transient($key);
 
-            $path = XAGIO_PATH . '/backups/' . basename($entry['file']);
-            if (!is_file($path)) {
+            $path = self::findBackup(basename($entry['file']));
+            if (!$path) {
                 self::backupNotFound();
             }
 
@@ -327,9 +614,9 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
 
             $name = isset($_GET['name']) ? basename(sanitize_text_field(wp_unslash($_GET['name']))) : '';
-            $path = XAGIO_PATH . '/backups/' . $name;
+            $path = self::findBackup($name);
 
-            if (!self::isBackupName($name) || !is_file($path)) {
+            if (!$path) {
                 self::backupNotFound();
             }
 
@@ -407,14 +694,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
             self::sweepTemp();
 
-            $folder = XAGIO_PATH . '/backups';
-            if (!file_exists($folder)) {
-                xagio_mkdir($folder);
+            $folder = self::makeBackupDir();
+            if (!$folder) {
+                return;
             }
-            if (!file_exists($folder . '/index.html')) {
-                xagio_file_put_contents($folder . '/index.html', 'Access Denied');
-            }
-            self::protectBackupFolder();
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
             $lock = @fopen($folder . '/index.html', 'c');
@@ -430,7 +713,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
         }
 
-        // Tells our dump from a mysql.zip the site owner put there: dumps start with 000000_<table>.sql
+        // Tells our dump from a mysql.zip the site owner put there: dumps start with 000000_<table>.sql.
+        // Versions 5 and 6 put a slash before the name, and version 6 adds a .csv that sorts before its .sql
         private static function isOwnDump($file)
         {
             if (!is_file($file) || !class_exists('ZipArchive')) {
@@ -442,9 +726,12 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 return false;
             }
             $firstEntry = $zip->getNameIndex(0);
+            $isDump     = is_string($firstEntry)
+                          && preg_match('~^(/?\d{6}_.+)\.(sql|csv)$~', $firstEntry, $match) === 1
+                          && $zip->locateName($match[1] . '.sql') !== false;
             $zip->close();
 
-            return is_string($firstEntry) && preg_match('/^\d{6}_.+\.sql$/', $firstEntry) === 1;
+            return $isDump;
         }
 
         // Plain PHP on purpose: this runs while the request is dying, when WP_Filesystem may be unusable
@@ -557,7 +844,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                             continue;
                         }
 
-                        if ($xagio_path !== '' && file_exists($xagio_path)) {
+                        if ($xagio_path !== '' && file_exists(self::currentPath($xagio_path))) {
                             continue;
                         }
 
@@ -592,6 +879,28 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
         public static function continueUpload($hook, array $upload_data)
         {
             wp_schedule_single_event(time() + 10, $hook, $upload_data);
+        }
+
+        // Runs before every upload step: during it nothing is queued, and the fresh time tells abandonedUploads() it is alive
+        public static function startUpload($path)
+        {
+            $path = self::currentPath($path);
+            if (file_exists($path)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_touch
+                @touch($path);
+            }
+        }
+
+        /**
+         * Runs after every upload step. When the step planned no next one, the upload is over: done, or failed for good.
+         * A failed one must not leave the archive behind.
+         */
+        public static function finishUpload($path)
+        {
+            $path = self::currentPath($path);
+            if (self::isBackupName(basename($path)) && !isset(self::queuedUploads()[basename($path)])) {
+                self::removePath($path);
+            }
         }
 
         public static function processUploadQueues()
@@ -709,6 +1018,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 'processUploadQueue'
             ), 10, 7);
 
+            foreach (self::UPLOAD_HOOKS as $xagio_hook) {
+                add_action($xagio_hook, ['XAGIO_MODEL_BACKUPS', 'startUpload'], 5, 1);
+                add_action($xagio_hook, ['XAGIO_MODEL_BACKUPS', 'finishUpload'], 20, 1);
+            }
 
             // check if action is scheduled
             if (!wp_next_scheduled('xagio_calculate_backup_size')) {
@@ -1677,11 +1990,13 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             global $wp_filesystem;
 
             // Check whether the folders exist (if not, make them)
-            $backupFolder = XAGIO_PATH . "/backups";
-            if (!$wp_filesystem->is_dir($backupFolder)) {
-                $wp_filesystem->mkdir($backupFolder);
-                xagio_file_put_contents($backupFolder . '/index.html', 'Access Denied');
+            if (!self::makeBackupDir()) {
+                return [
+                    "status"  => "error",
+                    "message" => self::NO_FOLDER,
+                ];
             }
+            $localFile = self::tempPath('.zip');
 
             // Create Backup Name (both folder and file name)
             $siteName = self::getName(site_url());
@@ -1712,7 +2027,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
                     // Try to create a folder
                     $XAGIO_DropboxClient->Download(
-                        "/" . $siteName . "/" . $xagio_backup, $backupFolder . "/" . $xagio_backup
+                        "/" . $siteName . "/" . $xagio_backup, $localFile
                     );
                 } else {
                     return [
@@ -1747,7 +2062,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
                     // Try to create a folder
                     $XAGIO_OnedriveClient->downloadCall(
-                        "/drive/root:/xagio/" . $xagio_backup . ":/content", $backupFolder . "/" . $xagio_backup
+                        "/drive/root:/xagio/" . $xagio_backup . ":/content", $localFile
                     );
                 } else {
                     return [
@@ -1779,7 +2094,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
                     // Try to create a folder
                     $XAGIO_GoogleDriveClient->Download(
-                        $backup_id, $backupFolder . "/" . $xagio_backup
+                        $backup_id, $localFile
                     );
                 } else {
                     return [
@@ -1791,14 +2106,12 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             /* XAGIO_GoogleDrive */
 
             // Check if backup was successful
-            if (!file_exists($backupFolder . "/" . $xagio_backup)) {
+            if (!file_exists($localFile)) {
                 return [
                     "status"  => "error",
                     "message" => "Failed to restore the backup! Unable to download it to " . $realSiteName . " website!",
                 ];
             }
-
-            self::guardTemp($backupFolder . "/" . $xagio_backup);
 
             // unzip the backup next to it first: extracting straight into the root would expose the database dump
             $extractFolder = self::tempPath();
@@ -1811,7 +2124,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 ];
             } else {
                 $zip = new xagio_ZipArchiveX();
-                $res = $zip->open($backupFolder . "/" . $xagio_backup);
+                $res = $zip->open($localFile);
                 if ($res === true) {
                     $res = $zip->extractTo($extractFolder);
                     $zip->close();
@@ -1833,7 +2146,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
             // A database-only archive holds loose .sql files, which must not be copied into the root either
             if (glob($extractFolder . "/*.sql")) {
-                $dumpFile = $backupFolder . "/" . $xagio_backup;
+                $dumpFile = $localFile;
             } else {
                 $dumpFile = self::takeDump($extractFolder);
 
@@ -1848,7 +2161,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
             // remove the backup zip file and the mysql file
             self::deleteTemp($dumpFile);
-            self::deleteTemp($backupFolder . "/" . $xagio_backup);
+            self::deleteTemp($localFile);
 
             if ($mysql_result !== true) {
                 return $mysql_result;
@@ -2108,8 +2421,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
             $file_name = basename($xagio_url);
             // check if file exists
-            $xagio_file = XAGIO_PATH . "/backups/" . $file_name;
-            if (!file_exists($xagio_file)) {
+            $xagio_file = self::findBackup($file_name);
+            if (!$xagio_file) {
                 xagio_jsonc([
                     "status"  => "error",
                     "message" => "Backup file does not exist.",
@@ -2128,6 +2441,29 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             } elseif (strpos($backupType, "mysql") !== false) {
                 XAGIO_MODEL_BACKUPS::restoreMySQLBackup($xagio_file);
             }
+        }
+
+        // An uploaded backup goes straight to the backup folder: in the normal uploads folder it would have a public URL
+        private static function receiveUpload($file, $overrides)
+        {
+            $folder = self::makeBackupDir();
+            if (!$folder) {
+                return ['error' => self::NO_FOLDER];
+            }
+            self::beginTempWork();
+
+            $toBackups = function ($uploads) use ($folder) {
+                return array_merge($uploads, ['path' => $folder, 'subdir' => '', 'basedir' => $folder, 'error' => false]);
+            };
+            $overrides['unique_filename_callback'] = function ($dir, $name, $extension) {
+                return 'tmp_' . bin2hex(random_bytes(32)) . $extension;
+            };
+
+            add_filter('upload_dir', $toBackups);
+            $uploaded = wp_handle_upload($file, $overrides);
+            remove_filter('upload_dir', $toBackups);
+
+            return $uploaded;
         }
 
         public static function restoreFileBackup($preuploaded_file = null)
@@ -2161,7 +2497,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $upload_overrides = array('test_form' => false);
 
                 // Use wp_handle_upload to manage file uploads
-                $uploaded_file = wp_handle_upload($_FILES['file'], $upload_overrides);
+                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
 
                 if ($uploaded_file && !isset($uploaded_file['error'])) {
                     $xagio_backup = $uploaded_file['file'];
@@ -2256,7 +2592,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $upload_overrides = array('test_form' => false);
 
                 // Use wp_handle_upload to manage file uploads
-                $uploaded_file = wp_handle_upload($_FILES['file'], $upload_overrides);
+                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
 
                 if ($uploaded_file && !isset($uploaded_file['error'])) {
                     $xagio_backup = $uploaded_file['file'];
@@ -2333,7 +2669,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $upload_overrides = array('test_form' => false);
 
                 // Use wp_handle_upload to manage file uploads
-                $uploaded_file = wp_handle_upload($_FILES['file'], $upload_overrides);
+                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
 
                 if ($uploaded_file && !isset($uploaded_file['error'])) {
                     $xagio_backup = $uploaded_file['file'];
@@ -2772,9 +3108,9 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
 
             $xagio_name         = basename(sanitize_text_field(wp_unslash($_POST["name"])));
-            $backupFolder = XAGIO_PATH . "/backups/";
-            if (file_exists($backupFolder . $xagio_name)) {
-                wp_delete_file($backupFolder . $xagio_name);
+            $path       = self::findBackup($xagio_name);
+            if ($path) {
+                wp_delete_file($path);
             }
         }
 
@@ -2790,11 +3126,12 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
         private static function runCloneBackup($type, $deleteAfterDownload)
         {
             // Check whether the folders exist (if not, make them)
-            $backupFolder = XAGIO_PATH . "/backups";
-
-            if (!file_exists($backupFolder)) {
-                xagio_mkdir($backupFolder);
-                xagio_file_put_contents($backupFolder . '/index.html', 'Access Denied');
+            $backupFolder = self::makeBackupDir();
+            if (!$backupFolder) {
+                return [
+                    "status"  => "error",
+                    "message" => self::NO_FOLDER
+                ];
             }
 
             // WordPress Directory
@@ -2804,7 +3141,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             $backupName = strtolower($backupName["host"]);
             $backupName = str_replace(".", "_", $backupName) . "_" . $type . "_" . gmdate("H_i_s__Y_m_d");
 
-            // On nginx this secret is all that stands between the archive and the public web
+            // In the uploads folder on nginx this secret may be all that protects the archive
             $backupName .= "_" . bin2hex(random_bytes(32));
 
             // Backup ZIP File
@@ -2918,7 +3255,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
         public static function doBackup($type = "full")
         {
-            $createID = isset($_POST['create_id']) ? intval($_POST["create_id"]) : 0;
+            $createID   = isset($_POST['create_id']) ? intval($_POST["create_id"]) : 0;
+            $backupFile = null;
 
             // A disconnected site has no backup keys and nobody to report to: stop the schedule instead of failing every run
             if (!XAGIO_LICENSE::isLicenseSet()) {
@@ -2955,10 +3293,9 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 }
 
                 // Check and create backup folder if necessary
-                $backupFolder = XAGIO_PATH . "/backups";
-                if (!file_exists($backupFolder)) {
-                    xagio_mkdir($backupFolder);
-                    xagio_file_put_contents($backupFolder . '/index.html', 'Access Denied');
+                $backupFolder = self::makeBackupDir();
+                if (!$backupFolder) {
+                    return self::handleOutput($createID, 'error', self::NO_FOLDER);
                 }
 
                 // WordPress Directory and Backup Names
@@ -2967,7 +3304,7 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $siteName         = self::getName(site_url());
                 $backupName       = $siteName . "_backup_{$type}_" . gmdate("m-d-Y_H-i");
 
-                // On nginx this secret is all that stands between the archive and the public web
+                // In the uploads folder on nginx this secret may be all that protects the archive
                 $backupName .= "_" . bin2hex(random_bytes(32));
 
                 $backupFile = $backupFolder . DIRECTORY_SEPARATOR . $backupName . ".zip";
@@ -3046,6 +3383,11 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             } finally {
 
                 self::cleanupTemp();
+
+                // Unless an upload is waiting for it, nobody will come back for this archive
+                if ($backupFile) {
+                    self::finishUpload($backupFile);
+                }
 
             }
         }

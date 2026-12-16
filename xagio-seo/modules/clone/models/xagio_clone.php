@@ -52,7 +52,7 @@ if (!class_exists('XAGIO_MODEL_CLONE')) {
             $PREFIX = sanitize_text_field(wp_unslash($_POST['prefix']));
 
             $BACKUP_PATH = sanitize_text_field(wp_unslash($_POST['backup_path']));
-            if (!file_exists($BACKUP_PATH)) {
+            if (!XAGIO_MODEL_BACKUPS::isCloneFolder($BACKUP_PATH)) {
                 xagio_json('error', 'Backup either did not download properly, or there is a problem with downloaded cloned version of files.');
                 return;
             }
@@ -406,27 +406,15 @@ if (!class_exists('XAGIO_MODEL_CLONE')) {
                 return;
             }
 
-            $BACKUP   = sanitize_text_field(wp_unslash($_POST['backup']));
-            $tempDir  = XAGIO_PATH . '/tmp/';
-            $tempFile = $tempDir . md5($BACKUP) . '.zip';
-            $extDir   = $tempDir . md5(XAGIO_AUTH_KEY . XAGIO_AUTH_SALT . $tempFile);
+            $BACKUP = sanitize_text_field(wp_unslash($_POST['backup']));
+            $extDir = XAGIO_MODEL_BACKUPS::makeCloneFolder();
+            if (!$extDir) {
+                xagio_json('error', XAGIO_MODEL_BACKUPS::NO_FOLDER);
+                return;
+            }
+            $tempFile = XAGIO_MODEL_BACKUPS::tempPath('.zip');
 
             $isSuccessful = FALSE;
-
-            // Check if temp dir exists
-            if (!file_exists($tempDir)) {
-                wp_mkdir_p($tempDir);
-            }
-
-            // Check if ext dir exists
-            if (!file_exists($extDir)) {
-                wp_mkdir_p($extDir);
-            }
-
-            // Check if file already exists
-            if (file_exists($tempFile)) {
-                wp_delete_file($tempFile);
-            }
 
             // Initialize WP_Filesystem
             if (!function_exists('WP_Filesystem')) {
