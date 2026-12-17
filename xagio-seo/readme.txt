@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.64
+Stable tag: 7.1.0.65
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -239,6 +239,9 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.65 =
+* 🐞 Fix: restoring a cloud backup from the Xagio panel works again with Dropbox, OneDrive and Google Drive, and now also with Amazon S3. Before, it could replace the files but not the database. If a restore fails, the website is put back as it was.
+
 = 7.1.0.64 =
 * 🔒 Security: backups are now stored above the public folder of the website, where no web address leads, instead of in the plugin's folder. Where the host does not allow that, they go into a hidden folder with a secret name in uploads. Backups still in the old folder are moved.
 * 🔒 Security: a backup uploaded to restore it, and the copy of a website made while cloning, no longer pass through a public folder.

@@ -433,45 +433,24 @@ if (!class_exists('XAGIO_DropboxClient')) {
             return $why !== null ? ' (' . $why . ')' : '';
         }
 
+        public function Download($remote_file = '', $source_file = '')
+        {
+            return $this->downloadCall('files/download', array('path' => $remote_file), $source_file);
+        }
+
         // ##################################################
         // Helper Functions (downloadCall, uploadCall, apiCall, authCall, cleanUrl)
         private function downloadCall($path, $fields = null, $xagio_file = '')
         {
-            global $wp_filesystem;
-
-            if (!function_exists('WP_Filesystem')) {
-                require_once(ABSPATH . 'wp-admin/includes/file.php');
-            }
-            WP_Filesystem();
-
-            $xagio_url = $this->cleanUrl('https://content.dropboxapi.com/2/' . $path);
-
-            $xagio_response = wp_remote_post($xagio_url, array(
-                'method'    => 'POST',
-                'headers'   => array(
+            return XAGIO_MODEL_RESTORE::download($this->cleanUrl('https://content.dropboxapi.com/2/' . $path), array(
+                'method'  => 'POST',
+                'headers' => array(
                     'Authorization'   => 'Bearer ' . $this->accessToken['access_token'],
                     'Dropbox-API-Arg' => wp_json_encode($fields),
+                    // Dropbox refuses the form type that WordPress sends by default
+                    'Content-Type'    => 'application/octet-stream',
                 ),
-                'timeout'   => 400,
-                'sslverify' => false,
-            ));
-
-            if (is_wp_error($xagio_response)) {
-                return array('error' => $xagio_response->get_error_message());
-            }
-
-            $body = wp_remote_retrieve_body($xagio_response);
-
-            if (!$wp_filesystem->put_contents($xagio_file, $body, FS_CHMOD_FILE)) {
-                return array('error' => 'Unable to write to file');
-            }
-
-            $xagio_http_code = wp_remote_retrieve_response_code($xagio_response);
-            if ($xagio_http_code != 200) {
-                return array('error' => 'HTTP Error: ' . $xagio_http_code);
-            }
-
-            return json_decode($body, true);
+            ), $xagio_file);
         }
 
         private function uploadCall($path, $fields = null, $xagio_file = '')

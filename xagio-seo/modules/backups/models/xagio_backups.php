@@ -1977,19 +1977,27 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             return $schedules;
         }
 
-        // Function that handles the restoration of backups remotely
+        /**
+         * Restores a backup from the cloud storage, on request of the panel: XAGIO_API::restPermissionCheck() has made
+         * sure of that. There is no browser and so no nonce here.
+         *
+         * @param string $storage      dropbox, onedrive, googledrive or amazons3.
+         * @param string $xagio_backup File name.
+         * @param string $backup_id    The storage's own id: Google Drive's file id, Amazon's object key.
+         */
         public static function restoreBackupHandler($storage, $xagio_backup, $backup_id)
         {
-            // Get the needed AccessTokens
-            $xagio_tokens = get_option("XAGIO_BACKUP_SETTINGS");
-
-            if (!function_exists('WP_Filesystem')) {
-                require_once(ABSPATH . 'wp-admin/includes/file.php');
+            if (!current_user_can('manage_options')) {
+                return [
+                    "status"  => "error",
+                    "message" => "Permission denied.",
+                ];
             }
-            WP_Filesystem();
-            global $wp_filesystem;
 
-            // Check whether the folders exist (if not, make them)
+            $realSiteName = self::getName(site_url(), true);
+            $xagio_backup = basename($xagio_backup);
+
+            XAGIO_MODEL_RESTORE::watch();
             if (!self::makeBackupDir()) {
                 return [
                     "status"  => "error",
@@ -1998,179 +2006,79 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
             $localFile = self::tempPath('.zip');
 
-            // Create Backup Name (both folder and file name)
-            $siteName = self::getName(site_url());
-
-            // get the real site name
-            $realSiteName = self::getName(site_url(), true);
-
-            /* DROPBOX */
-            if ($storage === "dropbox") {
-
-                // check the token
-                $backup_DropboxAccessToken = isset(
-                    $xagio_tokens["dropbox"]["access_token"]
-                ) ? $xagio_tokens["dropbox"]["access_token"] : "";
-
-                if (!empty($backup_DropboxAccessToken)) {
-                    if (!XAGIO_DROPBOX_KEY || !XAGIO_DROPBOX_SECRET) {
-                        return [
-                            "status"  => "error",
-                            "message" => "Please synchronize your Backup Settings to obtain latest updated settings.",
-                        ];
-                    }
-
-                    // Initialize the class
-                    $XAGIO_DropboxClient = new XAGIO_DropboxClient(
-                        $xagio_tokens["dropbox"]
-                    );
-
-                    // Try to create a folder
-                    $XAGIO_DropboxClient->Download(
-                        "/" . $siteName . "/" . $xagio_backup, $localFile
-                    );
-                } else {
-                    return [
-                        "status"  => "error",
-                        "message" => "Please synchronize your Backup Settings to obtain your Dropbox Access Token on " . $realSiteName . " website.",
-                    ];
-                }
+            try {
+                $problem = self::downloadFromStorage($storage, $xagio_backup, $backup_id, $localFile);
+            } catch (Throwable $ex) {
+                $problem = $ex->getMessage();
             }
-            /* DROPBOX */
-
-            /* ONEDRIVE */
-            if ($storage === "onedrive") {
-
-                // check the token
-                $backup_OnedriveAccessToken = isset(
-                    $xagio_tokens["onedrive"]["access_token"]
-                ) ? $xagio_tokens["onedrive"]["access_token"] : "";
-
-                if (!empty($backup_OnedriveAccessToken)) {
-                    if (!XAGIO_ONEDRIVE_KEY || !XAGIO_ONEDRIVE_SECRET) {
-                        return [
-                            "status"  => "error",
-                            "message" => "Please synchronize your Backup Settings to obtain latest updated settings.",
-                        ];
-                    }
-
-                    // Initialize the class
-                    $XAGIO_OnedriveClient = new XAGIO_OnedriveClient();
-
-                    $XAGIO_OnedriveClient->SetAccessToken($xagio_tokens["onedrive"]);
-                    $XAGIO_OnedriveClient->renewAccessToken();
-
-                    // Try to create a folder
-                    $XAGIO_OnedriveClient->downloadCall(
-                        "/drive/root:/xagio/" . $xagio_backup . ":/content", $localFile
-                    );
-                } else {
-                    return [
-                        "status"  => "error",
-                        "message" => "Please synchronize your Backup Settings to obtain your OneDrive Access Token on " . $realSiteName . " website.",
-                    ];
-                }
-            }
-            /* ONEDRIVE */
-
-            /* XAGIO_GoogleDrive */
-            if ($storage === "googledrive") {
-
-                // check the token
-                $backup_XAGIO_GoogleDriveAccessToken = isset($xagio_tokens["googledrive"]) ? $xagio_tokens["googledrive"] : "";
-
-                if (!empty($backup_XAGIO_GoogleDriveAccessToken)) {
-                    if (!XAGIO_GOOGLEDRIVE_KEY || !XAGIO_GOOGLEDRIVE_SECRET) {
-                        return [
-                            "status"  => "error",
-                            "message" => "Please synchronize your Backup Settings to obtain latest updated settings.",
-                        ];
-                    }
-
-                    // Initialize the class
-                    $XAGIO_GoogleDriveClient = new XAGIO_GoogleDrive(
-                        $backup_XAGIO_GoogleDriveAccessToken
-                    );
-
-                    // Try to create a folder
-                    $XAGIO_GoogleDriveClient->Download(
-                        $backup_id, $localFile
-                    );
-                } else {
-                    return [
-                        "status"  => "error",
-                        "message" => "Please synchronize your Backup Settings to obtain your Google Drive Access Token on " . $realSiteName . " website.",
-                    ];
-                }
-            }
-            /* XAGIO_GoogleDrive */
-
-            // Check if backup was successful
-            if (!file_exists($localFile)) {
+            if ($problem !== null) {
                 return [
                     "status"  => "error",
-                    "message" => "Failed to restore the backup! Unable to download it to " . $realSiteName . " website!",
+                    "message" => "Could not download the backup to " . $realSiteName . ". The website was not changed. " . $problem,
                 ];
             }
 
-            // unzip the backup next to it first: extracting straight into the root would expose the database dump
-            $extractFolder = self::tempPath();
-            xagio_mkdir($extractFolder);
-
-            if (!class_exists("ZipArchive")) {
+            $result = XAGIO_MODEL_RESTORE::run($localFile, $xagio_backup);
+            if (is_string($result)) {
                 return [
                     "status"  => "error",
-                    "message" => "ZipArchive is not installed.",
+                    "message" => $result,
                 ];
-            } else {
-                $zip = new xagio_ZipArchiveX();
-                $res = $zip->open($localFile);
-                if ($res === true) {
-                    $res = $zip->extractTo($extractFolder);
-                    $zip->close();
-                } else {
-                    return [
-                        "status"  => "error",
-                        "message" => "ZipArchive failed to unzip the backup zip file.",
-                    ];
-                }
-            }
-
-            // if we fail to extract the zip, return the error
-            if ($res == false) {
-                return [
-                    "status"  => "error",
-                    "message" => "Downloaded but failed to unzip the backup on " . $realSiteName . " website!",
-                ];
-            }
-
-            // A database-only archive holds loose .sql files, which must not be copied into the root either
-            if (glob($extractFolder . "/*.sql")) {
-                $dumpFile = $localFile;
-            } else {
-                $dumpFile = self::takeDump($extractFolder);
-
-                XAGIO_MODEL_CLONE::recurseCopy(
-                    rtrim($extractFolder, DIRECTORY_SEPARATOR), rtrim(ABSPATH, DIRECTORY_SEPARATOR)
-                );
-            }
-            self::deleteTemp($extractFolder);
-
-            // most tricky part, restore MySQL
-            $mysql_result = XAGIO_MODEL_BACKUPS::restoreMySQL($dumpFile);
-
-            // remove the backup zip file and the mysql file
-            self::deleteTemp($dumpFile);
-            self::deleteTemp($localFile);
-
-            if ($mysql_result !== true) {
-                return $mysql_result;
             }
 
             return [
                 "status"  => "success",
-                "message" => "Successfully restored " . $xagio_backup . " on " . $realSiteName . "!",
+                "message" => "Successfully restored " . $xagio_backup . " on " . $realSiteName . "!" . ($result === null ? " Please check the website's connection to Xagio." : ""),
             ];
+        }
+
+        // Returns null, or why it failed
+        private static function downloadFromStorage($storage, $xagio_backup, $backup_id, $localFile)
+        {
+            $xagio_tokens = get_option("XAGIO_BACKUP_SETTINGS");
+            $not_set      = "Please synchronize your Backup Settings on Xagio Cloud, the connection to this storage is missing on the website.";
+
+            switch ($storage) {
+                case "dropbox":
+                    if (empty($xagio_tokens["dropbox"]["access_token"]) || !XAGIO_DROPBOX_KEY || !XAGIO_DROPBOX_SECRET) {
+                        return $not_set;
+                    }
+                    $client = new XAGIO_DropboxClient($xagio_tokens["dropbox"]);
+                    $result = $client->Download("/" . self::getName(site_url()) . "/" . $xagio_backup, $localFile);
+                    break;
+
+                case "onedrive":
+                    if (empty($xagio_tokens["onedrive"]["access_token"]) || !XAGIO_ONEDRIVE_KEY || !XAGIO_ONEDRIVE_SECRET) {
+                        return $not_set;
+                    }
+                    $client = new XAGIO_OnedriveClient();
+                    $client->SetAccessToken($xagio_tokens["onedrive"]);
+                    $client->renewAccessToken();
+                    $result = $client->downloadCall("/drive/root:/xagio/" . $xagio_backup . ":/content", $localFile);
+                    break;
+
+                case "googledrive":
+                    if (empty($xagio_tokens["googledrive"]) || !XAGIO_GOOGLEDRIVE_KEY || !XAGIO_GOOGLEDRIVE_SECRET) {
+                        return $not_set;
+                    }
+                    $client = new XAGIO_GoogleDrive($xagio_tokens["googledrive"]);
+                    $result = $client->Download(rawurlencode($backup_id), $localFile);
+                    break;
+
+                case "amazons3":
+                    $amazon = isset($xagio_tokens["amazon"]) ? $xagio_tokens["amazon"] : [];
+                    if (empty($amazon["access_key"]) || empty($amazon["secret_key"]) || empty($amazon["bucket"]) || empty($amazon["region"])) {
+                        return $not_set;
+                    }
+                    $client = new XAGIO_S3($amazon["access_key"], $amazon["secret_key"], $amazon["region"], $amazon["bucket"]);
+                    $result = XAGIO_MODEL_RESTORE::download($client->get_download_link($backup_id), [], $localFile);
+                    break;
+
+                default:
+                    return "Unsupported backup location.";
+            }
+
+            return isset($result["error"]) ? (is_string($result["error"]) ? $result["error"] : wp_json_encode($result["error"])) : null;
         }
 
         public static function parseSQLStatements($sql)
@@ -3565,7 +3473,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             $xagio_i = 0;
 
             foreach ($tables as $table) {
-                $table  = $table[0];
+                $table = $table[0];
+                if (XAGIO_MODEL_RESTORE::isOwnTable($table)) {
+                    continue; // Left behind by a restore that was killed
+                }
                 $i_file = str_pad($xagio_i, 6, "0", STR_PAD_LEFT);
 
                 // Create table structure file

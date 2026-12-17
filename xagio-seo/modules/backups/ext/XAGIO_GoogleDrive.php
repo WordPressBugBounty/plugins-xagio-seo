@@ -154,37 +154,11 @@ if (!class_exists('XAGIO_GoogleDrive')) {
 
         private function downloadCall($id = 0, $xagio_file = '')
         {
-            $xagio_url = 'https://www.googleapis.com/drive/v2/files/' . $id . '?alt=media';
             $this->RefreshAccessToken();
 
-            $headers = array(
-                'Authorization' => 'Bearer ' . $this->token,
-            );
-
-            $xagio_args = array(
-                'headers'   => $headers,
-                'sslverify' => false,
-                'timeout'   => 600,
-                // Increase timeout to handle large files
-            );
-
-            global $wp_filesystem;
-            if (empty($wp_filesystem)) {
-                require_once(ABSPATH . 'wp-admin/includes/file.php');
-                WP_Filesystem();
-            }
-
-            $xagio_response = wp_remote_get($xagio_url, $xagio_args);
-            if (is_wp_error($xagio_response)) {
-                return array('error' => $xagio_response->get_error_message());
-            }
-
-            $body = wp_remote_retrieve_body($xagio_response);
-            if (!$wp_filesystem->put_contents($xagio_file, $body, FS_CHMOD_FILE)) {
-                return array('error' => 'Failed to write file to disk');
-            }
-
-            return json_decode($body, true);
+            return XAGIO_MODEL_RESTORE::download('https://www.googleapis.com/drive/v2/files/' . $id . '?alt=media', array(
+                'headers' => array('Authorization' => 'Bearer ' . $this->token),
+            ), $xagio_file);
         }
 
         // #################################################

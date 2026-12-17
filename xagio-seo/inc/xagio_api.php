@@ -1655,10 +1655,11 @@ if (!class_exists('XAGIO_API')) {
             // Sanitize and validate the input data
             $storage   = !empty($request->get_param('storage')) ? sanitize_text_field(wp_unslash($request->get_param('storage'))) : '';
             $xagio_backup    = !empty($request->get_param('backup')) ? sanitize_text_field(wp_unslash($request->get_param('backup'))) : '';
-            $backup_id = !empty($request->get_param('backup_id')) ? intval($request->get_param('backup_id')) : 0;
+            // Not a number: Google Drive has letters in it, and for Amazon it is the path of the file
+            $backup_id = is_scalar($request->get_param('backup_id')) ? sanitize_text_field(wp_unslash($request->get_param('backup_id'))) : '';
 
-            // Validate that required parameters are provided
-            if (empty($storage) || empty($xagio_backup) || $backup_id === 0) {
+            // Dropbox and OneDrive find the file by its name
+            if (empty($storage) || empty($xagio_backup) || ($backup_id === '' && in_array($storage, ['googledrive', 'amazons3'], true))) {
                 xagio_json('error', 'Invalid request parameters.');
                 return;
             }
