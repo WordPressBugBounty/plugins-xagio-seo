@@ -88,11 +88,13 @@ if (!class_exists('XAGIO_LICENSE')) {
                         $xagio_response = json_decode($xagio_response, TRUE);
                         if ($xagio_response != FALSE) {
 
-                            $message = $xagio_response['message'];
+                            $message = isset($xagio_response['message']) ? $xagio_response['message'] : 'The license could not be checked. Please try again later.';
                             if ($code <= 201) {
                                 xagio_json('success', 'Operation completed successfully.');
                             } else {
-                                self::removeLicense();
+                                if (self::isRefusal($code, $xagio_response)) {
+                                    self::removeLicense();
+                                }
                                 xagio_json('error', $message);
                             }
 
@@ -102,6 +104,15 @@ if (!class_exists('XAGIO_LICENSE')) {
                 }
             }
 
+        }
+
+        /**
+         * Only these answers of the panel mean that the license is not valid: 403 (wrong license, no free website slot)
+         * and 503 (refunded account). Any other error is a fault that passes, and must not disconnect the website.
+         */
+        public static function isRefusal($code, $payload)
+        {
+            return in_array((int) $code, [403, 503], true) && is_array($payload) && !empty($payload['message']);
         }
 
         public static function removeLicense()

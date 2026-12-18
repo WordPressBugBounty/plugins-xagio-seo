@@ -1665,7 +1665,9 @@ if (!class_exists('XAGIO_API')) {
             }
 
             // Since this is async, store the result
+            XAGIO_MODEL_RESTORE::expectReport(is_scalar($request->get_param('restore_id')) ? $request->get_param('restore_id') : 0);
             $xagio_result = XAGIO_MODEL_BACKUPS::restoreBackupHandler($storage, $xagio_backup, $backup_id);
+            XAGIO_MODEL_RESTORE::report($xagio_result['status'], $xagio_result['message']);
 
             // Send the notification to the panel
             xagio_jsonc($xagio_result);
@@ -3787,7 +3789,9 @@ if (!class_exists('XAGIO_API')) {
                 ]);
             }
 
-            XAGIO_LICENSE::removeLicense();
+            if (XAGIO_LICENSE::isRefusal($code, $payload)) {
+                XAGIO_LICENSE::removeLicense();
+            }
             xagio_json('error', $message, $payload);
         }
 

@@ -77,6 +77,14 @@ if (!defined('XAGIO_AUTH_SALT')) {
 }
 
 /**
+ * A restore the server killed has to be undone before anything loads that it may have half replaced
+ */
+if (isset(wp_load_alloptions()['XAGIO_RESTORE_MARKER'])) {
+    require_once XAGIO_PATH . '/modules/backups/models/xagio_restore.php';
+    XAGIO_MODEL_RESTORE::recover();
+}
+
+/**
  * Load all class dependencies from the 'inc' directory
  */
 $xagio_files = glob(XAGIO_PATH . '/inc/xagio_*.php');

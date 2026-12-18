@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.65
+Stable tag: 7.1.0.66
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -239,6 +239,11 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.66 =
+* 🐞 Fix: a temporary error on the Xagio server during the daily license check no longer disconnects the website; only a clear refusal of the license does.
+* 🐞 Fix: if the server stops PHP in the middle of a restore started from the Xagio panel, the next visit puts the website back as it was, or finishes the restore if the backup was already in place, and Xagio is told the result.
+* ⚙️ The result of such a restore also reaches Xagio when it takes longer than the panel or a proxy waits for it.
+
 = 7.1.0.65 =
 * 🐞 Fix: restoring a cloud backup from the Xagio panel works again with Dropbox, OneDrive and Google Drive, and now also with Amazon S3. Before, it could replace the files but not the database. If a restore fails, the website is put back as it was.
 

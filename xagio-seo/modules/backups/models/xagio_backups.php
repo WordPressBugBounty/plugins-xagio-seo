@@ -343,6 +343,15 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $stale[] = ABSPATH . 'mysql.zip';
             }
 
+            // The saved files of a restore belong to XAGIO_MODEL_RESTORE as long as its marker exists. What is left after
+            // that could not be put back, so it stays for a week, in case somebody needs it
+            $saved = array_filter(glob($folder . '/restore_*') ?: [], function ($path) {
+                return @filemtime($path) < time() - WEEK_IN_SECONDS;
+            });
+            if ($saved && !XAGIO_MODEL_RESTORE::isPending()) {
+                $stale = array_merge($stale, $saved);
+            }
+
             $stale = array_merge($stale, self::expiredBackups(), self::abandonedUploads());
 
             if (empty($stale)) {
@@ -1994,14 +2003,19 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 ];
             }
 
-            $realSiteName = self::getName(site_url(), true);
             $xagio_backup = basename($xagio_backup);
 
-            XAGIO_MODEL_RESTORE::watch();
             if (!self::makeBackupDir()) {
                 return [
                     "status"  => "error",
                     "message" => self::NO_FOLDER,
+                ];
+            }
+            $started = XAGIO_MODEL_RESTORE::begin($xagio_backup);
+            if ($started !== true) {
+                return [
+                    "status"  => "error",
+                    "message" => $started,
                 ];
             }
             $localFile = self::tempPath('.zip');
@@ -2012,24 +2026,15 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 $problem = $ex->getMessage();
             }
             if ($problem !== null) {
-                return [
-                    "status"  => "error",
-                    "message" => "Could not download the backup to " . $realSiteName . ". The website was not changed. " . $problem,
-                ];
+                return XAGIO_MODEL_RESTORE::fail("Could not download the backup to " . self::getName(site_url(), true) . ". " . $problem);
             }
 
-            $result = XAGIO_MODEL_RESTORE::run($localFile, $xagio_backup);
-            if (is_string($result)) {
-                return [
-                    "status"  => "error",
-                    "message" => $result,
-                ];
-            }
+            return XAGIO_MODEL_RESTORE::run($localFile, $xagio_backup);
+        }
 
-            return [
-                "status"  => "success",
-                "message" => "Successfully restored " . $xagio_backup . " on " . $realSiteName . "!" . ($result === null ? " Please check the website's connection to Xagio." : ""),
-            ];
+        public static function restoredMessage($xagio_backup)
+        {
+            return "Successfully restored " . $xagio_backup . " on " . self::getName(site_url(), true) . "!";
         }
 
         // Returns null, or why it failed
