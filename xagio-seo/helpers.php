@@ -166,6 +166,11 @@ if (!class_exists('xagio_ZipArchiveX') && class_exists('ZipArchive')) {
     {
         private $zipArchive;
 
+        // Already compressed: deflating them again takes most of a large site's backup time and saves almost nothing
+        const STORED = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'heic', 'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi',
+                        'mp3', 'm4a', 'ogg', 'oga', 'opus', 'flac', 'pdf', 'woff', 'woff2', 'zip', 'gz', 'tgz', 'bz2', 'xz',
+                        '7z', 'rar', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'epub', 'jar'];
+
         public function __construct()
         {
             $this->zipArchive = new ZipArchive();
@@ -203,6 +208,13 @@ if (!class_exists('xagio_ZipArchiveX') && class_exists('ZipArchive')) {
         public function addEmptyDir($dirname, $flags = false)
         {
             return $this->zipArchive->addEmptyDir($dirname, $flags);
+        }
+
+        private function addPacked($path, $name, $extension)
+        {
+            if ($this->zipArchive->addFile($path, $name) && in_array(strtolower($extension), self::STORED, true) && method_exists($this->zipArchive, 'setCompressionName')) {
+                $this->zipArchive->setCompressionName($name, ZipArchive::CM_STORE);
+            }
         }
 
         // Custom packing method with the provided logic
@@ -310,7 +322,7 @@ if (!class_exists('xagio_ZipArchiveX') && class_exists('ZipArchive')) {
                             }
 
                             // Add the file to the ZIP
-                            $this->zipArchive->addFile($f->getPathname(), $subPath);
+                            $this->addPacked($f->getPathname(), $subPath, $extension);
                         }
                     }
 
@@ -318,7 +330,7 @@ if (!class_exists('xagio_ZipArchiveX') && class_exists('ZipArchive')) {
                     // Add individual file if not excluded
                     $extension = pathinfo($fullPath, PATHINFO_EXTENSION);
                     if (!isset($excludedExtensionsSet[$extension])) {
-                        $this->zipArchive->addFile($fullPath, $relativePath);
+                        $this->addPacked($fullPath, $relativePath, $extension);
                     }
                 }
             }

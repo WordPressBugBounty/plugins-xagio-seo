@@ -5,7 +5,7 @@ if (!defined('ABSPATH'))
 if (!class_exists('XAGIO_MODEL_RESTORE')) {
 
     /**
-     * A restore started by the panel. Nobody watches it, so it either finishes or leaves the site as it was:
+     * A restore started by the panel or from the plugin's own page. It either finishes or leaves the site as it was:
      *  1. the archive is checked and its database loaded into tables of its own, next to the live ones;
      *  2. the files it will change are saved, then replaced;
      *  3. one RENAME TABLE, which MySQL does completely or not at all, puts the new tables in place.
@@ -21,6 +21,8 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
         const OLD_PREFIX = 'xagio_old_';
         const MARKER     = 'XAGIO_RESTORE_MARKER';
         const MAX_TRIES  = 5;
+        // The options that connect this website to the panel
+        const CONNECTION = "(option_name LIKE 'XAGIO\\_API%' OR option_name LIKE 'XAGIO\\_LICENSE%' OR option_name LIKE 'XAGIO\\_BACKUP%')";
 
         /**
          * The marker of the restore this request works on:
@@ -35,6 +37,10 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
         private static $running = false;
         // The panel's number, until the result was reported
         private static $restore_id = 0;
+        // What could not be checked before the restore, for its result
+        private static $notes = [];
+        // What the first space check found the restore will save of the site's files, for the database's check
+        private static $saved = 0;
 
         /**
          * Must be called before the download, and before the first temporary file exists.
@@ -78,16 +84,17 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
         }
 
         /**
-         * @param string $archive     Path of the downloaded archive; deleted as soon as it is unpacked.
+         * @param string $archive     Path of the archive; a temporary one is deleted as soon as it is unpacked.
          * @param string $backup_name Its name in the storage, which tells what kind of backup it is.
-         * @return array status and message, for the panel.
+         * @param string $type        'full', 'files' or 'mysql' to restore only that; null to go by the name.
+         * @return array status and message.
          */
-        public static function run($archive, $backup_name)
+        public static function run($archive, $backup_name, $type = null)
         {
             try {
                 self::dropTables(self::NEW_PREFIX);
                 self::dropTables(self::OLD_PREFIX);
-                self::restore($archive, $backup_name);
+                self::restore($archive, $backup_name, $type);
                 return self::conclude('success', self::$marker['success']);
             } catch (Throwable $ex) {
                 return self::fail($ex->getMessage());
@@ -110,6 +117,10 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
         private static function conclude($status, $message, $keepFolder = false)
         {
             self::$running = false;
+            if (self::$notes) {
+                $message .= ' (' . implode(' ', array_unique(self::$notes)) . ')';
+                self::$notes = [];
+            }
             if (!$keepFolder) {
                 self::removeFolder(self::$marker['folder']);
             }
@@ -304,29 +315,43 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
 
         /* ---------------------------------------------------------------- restore */
 
-        private static function restore($archive, $backup_name)
+        private static function restore($archive, $backup_name, $type)
         {
             $folder = XAGIO_MODEL_BACKUPS::tempPath();
+            self::checkSpace($archive, $folder, $type === 'files');
             self::unpack($archive, $folder);
-            XAGIO_MODEL_BACKUPS::deleteTemp($archive);
+            if (strpos(basename($archive), 'tmp_') === 0) {
+                XAGIO_MODEL_BACKUPS::deleteTemp($archive);
+            }
 
-            $dumpFolder = null;
-            $hasFiles   = true;
-            if (glob($folder . '/*.sql')) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+            $configPrefix = self::configPrefix((string) @file_get_contents($folder . '/wp-config.php'));
+            $dumpFolder   = null;
+            $hasFiles     = true;
+            if ($type === 'files') {
+                // A full backup with a name that does not say so
+                if (is_file($folder . '/mysql.zip')) {
+                    XAGIO_MODEL_BACKUPS::deleteTemp($folder . '/mysql.zip');
+                    self::$marker['success'] .= ' Only its files: the database was not changed. To restore the database too, the name of the file must contain "full".';
+                }
+            } else if ($type === 'mysql' && !glob($folder . '/*.sql')) {
+                throw new Exception('This is not a database backup.');
+            } else if (glob($folder . '/*.sql')) {
                 $dumpFolder = $folder; // A database-only backup is the dump itself
                 $hasFiles   = false;
             } else if (is_file($folder . '/mysql.zip')) {
                 $dumpFolder = XAGIO_MODEL_BACKUPS::tempPath();
+                self::checkSpace($folder . '/mysql.zip', $dumpFolder, false, true);
                 self::unpack($folder . '/mysql.zip', $dumpFolder);
                 XAGIO_MODEL_BACKUPS::deleteTemp($folder . '/mysql.zip');
-            } else if (strpos($backup_name, '_files_') === false) {
+            } else if ($type !== null || strpos($backup_name, '_files_') === false) {
                 throw new Exception('The backup is incomplete: its database is missing.');
             }
             if ($hasFiles && !is_dir($folder . '/wp-content')) {
                 throw new Exception('The backup is incomplete: its wp-content folder is missing.');
             }
 
-            $tables = $dumpFolder ? self::loadDatabase($dumpFolder) : [];
+            $tables = $dumpFolder ? self::loadDatabase($dumpFolder, $configPrefix) : [];
             if ($dumpFolder && $dumpFolder !== $folder) {
                 XAGIO_MODEL_BACKUPS::deleteTemp($dumpFolder);
             }
@@ -340,20 +365,112 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
             }
         }
 
+        /**
+         * Refuses a restore that would fill the disk, before anything is unpacked. At its peak a restore holds the unpacked
+         * backup and a copy of every file it replaces (a file of the same size counts as unchanged), in the backup folder, and its database twice: the live tables and
+         * the new ones, until the swap. A full backup's database is still packed at the first check; it is checked when it
+         * is unpacked, which is also before anything is changed.
+         */
+        private static function checkSpace($archive, $folder, $filesOnly, $isDump = false)
+        {
+            $zip      = self::open($archive);
+            $unpacked = 0;
+            $dump     = 0;
+            $saved    = 0;
+            $root     = rtrim(ABSPATH, '/\\');
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $entry = $zip->statIndex($i);
+                if (!$entry) {
+                    continue;
+                }
+                $name     = ltrim(str_replace('\\', '/', $entry['name']), '/');
+                $unpacked += $entry['size'];
+                if ($isDump || preg_match('~^[^/]+\.sql$~', $name)) {
+                    $dump += $entry['size'];
+                } else if (!$isDump && $name !== 'mysql.zip' && self::isRestored($name) && is_file($root . '/' . $name)) {
+                    // Only a file that differs is saved before it is replaced. Most of a site, its uploads, rarely does
+                    $size = (int) @filesize($root . '/' . $name);
+                    if ($size !== (int) $entry['size']) {
+                        $saved += $size;
+                    }
+                }
+            }
+            $zip->close();
+            if ($filesOnly) {
+                $dump = 0;
+            }
+            if (!$isDump) {
+                self::$saved = $saved;
+            }
+
+            // A full backup's database is checked after its files are unpacked: the copies replaceFiles() saves are still to come
+            $need = $unpacked + $saved + ($isDump ? self::$saved : 0);
+            $free = function_exists('disk_free_space') ? @disk_free_space(dirname($folder)) : false;
+            if ($free === false) {
+                self::$notes[] = 'Free disk space was not checked.';
+            } else if ($need + self::margin($need) > $free) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                throw new Exception('There is not enough free disk space for this restore: it needs about ' . size_format($need + self::margin($need), 1) . ', and ' . size_format($free, 1) . ' is free.');
+            }
+
+            if ($dump) {
+                // The new tables take about as much as the dump, a little more with their indexes
+                $tables = (int) ($dump * 1.5);
+                $where  = self::databaseFolder();
+                $free   = $where && function_exists('disk_free_space') ? @disk_free_space($where) : false;
+                $here   = @stat(dirname($folder));
+                $there  = $where ? @stat($where) : false;
+                $what   = 'the database';
+                if ($here && $there && $here['dev'] === $there['dev']) {
+                    $what = 'this restore and its database';
+                    // One disk holds it all at once: the unpacked SQL, the files saved before they are replaced, the new tables
+                    $tables += $need;
+                }
+                if ($free === false) {
+                    self::$notes[] = 'DB space not checked: the database server\'s disk can\'t be seen from here.';
+                } else if ($tables + self::margin($tables) > $free) {
+                    // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
+                    throw new Exception('There is not enough free disk space for ' . $what . ': it needs about ' . size_format($tables + self::margin($tables), 1) . ', and ' . size_format($free, 1) . ' is free.');
+                }
+            }
+        }
+
+        // What is left free for the rest of the website, and for the estimate being off
+        private static function margin($bytes)
+        {
+            return max(100 * MB_IN_BYTES, (int) ($bytes * 0.1));
+        }
+
+        // The database's own folder, when the database runs on this machine and PHP may look at it. A database in a container
+        // that answers on 127.0.0.1 reports its own path, which may name another disk here: then the wrong disk is measured
+        private static function databaseFolder()
+        {
+            global $wpdb;
+
+            $host = strtolower(preg_replace('/:.*$/', '', (string) DB_HOST));
+            if (!in_array($host, ['localhost', '127.0.0.1', '::1', ''], true)) {
+                return false;
+            }
+            $folder = (string) $wpdb->get_var('SELECT @@datadir');
+            return $folder !== '' && @is_dir($folder) ? $folder : false;
+        }
+
         private static function unpack($archive, $folder)
         {
-            if (!class_exists('ZipArchive')) {
-                throw new Exception('ZipArchive is not installed.');
-            }
+            $zip = self::open($archive);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
             if (!is_dir($folder) && !@mkdir($folder, 0700)) {
                 throw new Exception('Could not create a folder for the backup.');
             }
-            $zip = new ZipArchive();
-            if ($zip->open($archive) !== true) {
-                throw new Exception('The backup file is damaged or is not a zip archive.');
-            }
             $done = $zip->numFiles > 0 && @$zip->extractTo($folder);
+            // extractTo() can report success for files a full disk cut short
+            for ($i = 0; $done && $i < $zip->numFiles; $i++) {
+                $entry = $zip->statIndex($i);
+                $path  = $folder . '/' . ltrim(str_replace('\\', '/', $entry['name']), '/');
+                if (substr($entry['name'], -1) !== '/' && @filesize($path) !== $entry['size']) {
+                    $done = false;
+                }
+            }
             $zip->close();
             if (!$done) {
                 throw new Exception('The backup could not be unpacked. It is damaged, or the disk is full.');
@@ -378,14 +495,11 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
         }
 
         // Loads the dump into new tables and returns the names of the tables they are for
-        private static function loadDatabase($folder)
+        private static function loadDatabase($folder, $configPrefix)
         {
             global $wpdb;
 
-            // Version 6 kept the rows in .csv files that lost every NULL, they can't be restored faithfully
-            if (glob($folder . '/*.csv')) {
-                throw new Exception('This backup was made by version 6 of the plugin, which this version cannot restore.');
-            }
+            $prefix = self::dumpPrefix(array_map('basename', glob($folder . '/*') ?: []), $configPrefix);
 
             self::execute('SET foreign_key_checks = 0');
             self::execute('SET unique_checks = 0');
@@ -406,17 +520,21 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
                     if ($match[1] === 'DROP TABLE IF EXISTS') {
                         continue;
                     }
+                    $table = self::liveName($match[2], $prefix);
+                    if ($table === null) {
+                        break;
+                    }
                     if ($match[1] === 'CREATE TABLE') {
-                        $tables[$match[2]] = true;
+                        $tables[$table] = true;
                         // Constraint names are unique in a database, and the live tables still hold them
                         $sql = preg_replace('/CONSTRAINT `[^`]+` (FOREIGN KEY|CHECK)/', '$1', $sql);
-                        $sql = preg_replace_callback('/ REFERENCES `([^`]+)`/', function ($reference) {
-                            return ' REFERENCES `' . self::newName($reference[1]) . '`';
+                        $sql = preg_replace_callback('/ REFERENCES `([^`]+)`/', function ($reference) use ($prefix) {
+                            return ' REFERENCES `' . self::newName((string) self::liveName($reference[1], $prefix)) . '`';
                         }, $sql);
-                    } else if (!isset($tables[$match[2]])) {
+                    } else if (!isset($tables[$table])) {
                         break; // The rows of a view
                     }
-                    $sql = $match[1] . ' `' . self::newName($match[2]) . '`' . substr($sql, strlen($match[0]));
+                    $sql = $match[1] . ' `' . self::newName($table) . '`' . substr($sql, strlen($match[0]));
                     self::execute($sql, 'The database could not be restored, table ' . $match[2]);
                 }
                 self::execute('COMMIT');
@@ -434,8 +552,163 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
                     throw new Exception('The backup is incomplete: table ' . $table . ' is empty.');
                 }
             }
+            self::adapt($prefix);
 
             return array_keys($tables);
+        }
+
+        // Which website a backup is of, read from the names of the dump's files. $configPrefix is what its wp-config.php says
+        private static function dumpPrefix(array $files, $configPrefix)
+        {
+            global $wpdb;
+
+            // Version 6 kept the rows in .csv files that lost every NULL, they can't be restored faithfully
+            if (preg_grep('/\.csv$/', $files)) {
+                throw new Exception('This backup was made by version 6 of the plugin, and this version cannot restore its database. If it is a full backup, its files alone can be restored on the Backup & Restore page of the plugin: write "files" instead of "full" in the name of the file.');
+            }
+
+            $tables = [];
+            foreach ($files as $file) {
+                if (preg_match('~^/?\d{6}_(.+)\.sql$~', $file, $match)) {
+                    $tables[$match[1]] = true;
+                }
+            }
+            $found = [];
+            foreach (array_keys($tables) as $table) {
+                $prefix = substr((string) $table, 0, -7);
+                if ($prefix && substr((string) $table, -7) === 'options' && isset($tables[$prefix . 'users'], $tables[$prefix . 'usermeta'], $tables[$prefix . 'posts'])) {
+                    $found[] = $prefix;
+                }
+            }
+
+            foreach ([$configPrefix, $wpdb->prefix, count($found) === 1 ? $found[0] : null] as $prefix) {
+                if (in_array($prefix, $found, true)) {
+                    return $prefix;
+                }
+            }
+            throw new Exception($found ? 'The backup holds the databases of several websites.' : 'The backup is incomplete: its database has no WordPress tables.');
+        }
+
+        private static function configPrefix($config)
+        {
+            return preg_match('/^\s*\$table_prefix\s*=\s*([\'"])(.+?)\1/m', $config, $match) ? $match[2] : null;
+        }
+
+        // The table here that a table of the backup is for. Null when it belongs to something else in the other database
+        private static function liveName($table, $prefix)
+        {
+            global $wpdb;
+
+            // The plugin's own tables have the same name on every website
+            if ($prefix === $wpdb->prefix || strpos($table, 'prs_') === 0) {
+                return $table;
+            }
+            return strpos($table, $prefix) === 0 ? $wpdb->prefix . substr($table, strlen($prefix)) : null;
+        }
+
+        // Makes the new tables fit this website, still before they are put in place
+        private static function adapt($prefix)
+        {
+            global $wpdb;
+
+            $options  = self::newName($wpdb->options);
+            $usermeta = self::newName($wpdb->usermeta);
+
+            // WordPress puts the prefix into these names too; without them nobody has a role
+            if ($prefix !== $wpdb->prefix) {
+                $wpdb->delete($options, ['option_name' => $wpdb->prefix . 'user_roles']);
+                $wpdb->update($options, ['option_name' => $wpdb->prefix . 'user_roles'], ['option_name' => $prefix . 'user_roles']);
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                $wpdb->query($wpdb->prepare("UPDATE `$usermeta` SET meta_key = CONCAT(%s, SUBSTRING(meta_key, %d)) WHERE meta_key LIKE %s", $wpdb->prefix, strlen($prefix) + 1, $wpdb->esc_like($prefix) . '%'));
+            }
+
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $address = (string) $wpdb->get_var("SELECT option_value FROM `$options` WHERE option_name = 'home'");
+            if ($address === '' || self::isThisWebsite($address)) {
+                return;
+            }
+
+            // Another website: its address would send all visitors there, and its key and licence are not ours to use
+            foreach (['home', 'siteurl'] as $name) {
+                $wpdb->update($options, ['option_value' => $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name))], ['option_name' => $name]);
+            }
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            $wpdb->query("DELETE FROM `$options` WHERE " . self::CONNECTION);
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+            foreach ($wpdb->get_results("SELECT umeta_id, meta_value FROM `$usermeta` WHERE meta_key = '_application_passwords'") as $row) {
+                $wpdb->update($usermeta, ['meta_value' => serialize(self::panelPasswords(maybe_unserialize($row->meta_value), false))], ['umeta_id' => $row->umeta_id]);
+            }
+            self::$marker['success'] .= ' It is a backup of ' . $address . '. This website kept its own address and its connection to Xagio. Links in the content may still lead to ' . $address . '. Sign in with a user from the backup.';
+        }
+
+        // The same address with or without https and www is the same website
+        private static function isThisWebsite($address)
+        {
+            global $wpdb;
+
+            $plain = function ($url) {
+                return preg_replace('~^(https?:)?//(www\.)?~', '', rtrim(strtolower(trim((string) $url)), '/'));
+            };
+            $live = $wpdb->get_var("SELECT option_value FROM {$wpdb->options} WHERE option_name = 'home'");
+            return in_array($plain($address), [$plain($live), $plain(home_url())], true);
+        }
+
+        /**
+         * Looks into a backup before anything happens, to ask whether it is the right one.
+         *
+         * @return string|null Null when it is of this website, its address when it is of another one, '' when it does not say.
+         * @throws Exception When it can't be restored.
+         */
+        public static function otherWebsite($archive, $backup_name, $type)
+        {
+            if ($type === 'files') {
+                // Nothing in the files tells it, only the name
+                $site = preg_replace('/^www_/', '', strtolower(XAGIO_MODEL_BACKUPS::getName(home_url())));
+                return strpos(preg_replace('/^www_/', '', strtolower($backup_name)), $site . '_') === 0 ? null : '';
+            }
+
+            $zip    = self::open($archive);
+            $config = (string) $zip->getFromName('wp-config.php');
+            if ($type === 'full') {
+                $dump = XAGIO_MODEL_BACKUPS::tempPath();
+                if ($zip->locateName('mysql.zip') === false || !@$zip->extractTo($dump, 'mysql.zip')) {
+                    throw new Exception('The backup is incomplete: its database is missing.');
+                }
+                $zip->close();
+                $zip = self::open($dump . '/mysql.zip');
+            }
+
+            $files = [];
+            for ($i = 0; $i < $zip->numFiles; $i++) {
+                $files[$i] = (string) $zip->getNameIndex($i);
+            }
+            $prefix = self::dumpPrefix($files, self::configPrefix($config));
+            $index  = key(preg_grep('~^/?\d{6}_' . preg_quote($prefix, '~') . 'options_data\.sql$~', $files));
+            $folder = XAGIO_MODEL_BACKUPS::tempPath();
+            if ($index === null || !@$zip->extractTo($folder, $files[$index])) {
+                throw new Exception('The backup is incomplete: its settings are missing.');
+            }
+            $zip->close();
+
+            foreach (self::statements($folder . '/' . ltrim($files[$index], '/')) as $sql) {
+                if (preg_match("/^INSERT INTO `[^`]+` VALUES \\('\\d+',\\s*'home',\\s*'((?:[^'\\\\]|\\\\.)*)'/", $sql, $match)) {
+                    $address = stripslashes($match[1]);
+                    return self::isThisWebsite($address) ? null : $address;
+                }
+            }
+            return '';
+        }
+
+        private static function open($archive)
+        {
+            if (!class_exists('ZipArchive')) {
+                throw new Exception('ZipArchive is not installed.');
+            }
+            $zip = new ZipArchive();
+            if ($zip->open($archive) !== true) {
+                throw new Exception('The backup file is damaged or is not a zip archive.');
+            }
+            return $zip;
         }
 
         // Reads one statement at a time: a table can be larger than the memory. Values may contain ";" and line breaks
@@ -446,12 +719,23 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
             if (!$handle) {
                 throw new Exception('The database in the backup could not be read.');
             }
+            global $wpdb;
+            // A longer statement would not be accepted by the database server anyway. Without the limit a damaged file
+            // could grow one statement until PHP runs out of memory
+            $limit = max(MB_IN_BYTES, (int) $wpdb->get_var('SELECT @@max_allowed_packet'));
             $sql   = '';
             $quote = '';
-            while (($line = fgets($handle)) !== false) {
+            $skip  = 0; // The character escaped by a backslash at the very end of the previous piece
+            while (($line = fgets($handle, MB_IN_BYTES)) !== false) {
+                if (strpos($line, "\0") !== false || strlen($sql) + strlen($line) > $limit) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    fclose($handle);
+                    throw new Exception('The database in the backup is damaged.');
+                }
                 $length = strlen($line);
-                $at     = 0;
-                while (true) {
+                $at     = $skip;
+                $skip   = 0;
+                while ($at < $length) {
                     $at += strcspn($line, $quote === '' ? "'\"`" : $quote . '\\', $at);
                     if ($at >= $length) {
                         break;
@@ -460,6 +744,9 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
                         $quote = $line[$at];
                     } else if ($line[$at] === '\\' && $quote !== '`') {
                         $at++;
+                        if ($at >= $length) {
+                            $skip = 1;
+                        }
                     } else if ($line[$at] === $quote) {
                         $quote = '';
                     }
@@ -568,15 +855,15 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
             $user  = $login !== '' ? get_user_by('login', $login) : false;
 
             return [
-                'options'  => $wpdb->get_results("SELECT option_name, option_value, autoload FROM {$wpdb->options} WHERE option_name LIKE 'XAGIO\\_API%' OR option_name LIKE 'XAGIO\\_LICENSE%' OR option_name LIKE 'XAGIO\\_BACKUP%'", ARRAY_A),
+                'options'  => $wpdb->get_results("SELECT option_name, option_value, autoload FROM {$wpdb->options} WHERE " . self::CONNECTION, ARRAY_A),
                 'login'    => $login,
-                'password' => $user ? self::panelPasswords($user->ID, true) : [],
+                'password' => $user ? self::panelPasswords(get_user_meta($user->ID, '_application_passwords', true), true) : [],
             ];
         }
 
-        private static function panelPasswords($user_id, $own)
+        // The application passwords of a user that are the panel's, or with false the others
+        private static function panelPasswords($passwords, $own)
         {
-            $passwords = get_user_meta($user_id, '_application_passwords', true);
             return array_values(array_filter(is_array($passwords) ? $passwords : [], function ($item) use ($own) {
                 return (isset($item['name']) && $item['name'] === 'XAGIO_API') === $own;
             }));
@@ -602,7 +889,7 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
 
             $user = $connection['login'] !== '' ? get_user_by('login', $connection['login']) : false;
             if ($user && $connection['password'] && is_super_admin($user->ID)) {
-                update_user_meta($user->ID, '_application_passwords', array_merge(self::panelPasswords($user->ID, false), $connection['password']));
+                update_user_meta($user->ID, '_application_passwords', array_merge(self::panelPasswords(get_user_meta($user->ID, '_application_passwords', true), false), $connection['password']));
                 update_network_option(get_main_network_id(), 'using_application_passwords', 1);
             } else if (count(array_intersect(array_column(array_filter($connection['options'], function ($option) {
                 return !empty($option['option_value']);
@@ -629,7 +916,7 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
                 $source   = $file->getPathname();
                 $relative = str_replace('\\', '/', substr($source, strlen($folder) + 1));
                 $target   = $root . '/' . $relative;
-                if (!self::isRestored($relative, $source) || self::isSameFile($source, $target)) {
+                if (!self::isRestored($relative) || self::isSameFile($source, $target)) {
                     continue;
                 }
 
@@ -812,21 +1099,15 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
             return is_writable($path);
         }
 
-        private static function isRestored($relative, $source)
+        private static function isRestored($relative)
         {
             // The plugin is running this restore, and an older version of it may not know the panel's key
             if (strpos($relative, 'wp-content/plugins/' . dirname(XAGIO_SLUG) . '/') === 0) {
                 return false;
             }
-            // Database access may have changed since the backup; the old one would take the website down
+            // It holds this website's database access, table prefix and keys
             if ($relative === 'wp-config.php') {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-                $config = (string) file_get_contents($source);
-                foreach (['DB_NAME' => DB_NAME, 'DB_USER' => DB_USER, 'DB_PASSWORD' => DB_PASSWORD, 'DB_HOST' => DB_HOST] as $name => $value) {
-                    if (!preg_match('/define\(\s*[\'"]' . $name . '[\'"]\s*,\s*([\'"])(.*?)(?<!\\\\)\1\s*\)/', $config, $match) || stripslashes($match[2]) !== $value) {
-                        return false;
-                    }
-                }
+                return false;
             }
             return true;
         }

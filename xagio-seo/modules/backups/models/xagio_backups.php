@@ -10,6 +10,11 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
         // Shared lock held while this request owns temp files; null when it owns none
         private static $tempLock = null;
+        // The lock that says a backup is being made: one at a time, because each can take gigabytes and an hour
+        private static $creating = null;
+        const CREATING = 'creating.lock';
+        const RUNNING  = 'A backup of this website is already being created (started %s UTC). Please wait until it is finished: it appears under Restore when it is ready.';
+        const UPLOADING = 'A backup of this website is still being uploaded to its storage. Please wait until the upload is finished.';
 
         const NO_FOLDER = 'There is no folder where backups can be stored. Make sure that the uploads folder is writable.';
 
@@ -199,7 +204,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                     self::removePath($path);
                 }
 
-                if (!array_diff(@scandir($folder) ?: ['unreadable'], ['.', '..', 'index.html', '.htaccess'])) {
+                // No backup is running in it (the exclusive lock above), so its creating.lock is left over too
+                if (!array_diff(@scandir($folder) ?: ['unreadable'], ['.', '..', 'index.html', '.htaccess', self::CREATING])) {
                     self::removePath($folder);
                 }
                 if ($lock) {
@@ -288,7 +294,8 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             return $target;
         }
 
-        public static function cleanupTemp()
+        // $releaseCreating false: the temp files go, but the backup is not over yet (its upload follows)
+        public static function cleanupTemp($releaseCreating = true)
         {
             foreach (array_keys(self::$tempPaths) as $path) {
                 self::removePath($path);
@@ -301,6 +308,126 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
             self::$tempLock        = null;
             self::$tempWorkStarted = false;
+
+            if ($releaseCreating !== false) {
+                self::releaseCreating();
+            }
+        }
+
+        /**
+         * Claims the right to make a backup (true), or says why not. An upload to remote storage goes on in later cron
+         * runs, one part each, after its request has let the lock go: it counts as running while its parts keep coming. The lock is an flock,
+         * which the system drops when the process ends in any way (finished, fatal, killed), so a crashed backup can't
+         * block the next one. Where flock does not work at all, backups are not limited, as before.
+         */
+        private static function claimCreating($type)
+        {
+            if (self::$creating) {
+                return true;
+            }
+            $folder = self::makeBackupDir();
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $handle = $folder ? @fopen($folder . '/' . self::CREATING, 'c+') : false;
+            if (!$handle) {
+                return true;
+            }
+            $wouldBlock = 0;
+            if (!flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                if (!$wouldBlock) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    fclose($handle);
+                    return true;
+                }
+                $started = self::creatingStarted($handle);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                fclose($handle);
+                return sprintf(self::RUNNING, gmdate('H:i', $started ?: time()));
+            }
+            if (self::uploadInProgress()) {
+                flock($handle, LOCK_UN);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                fclose($handle);
+                return self::UPLOADING;
+            }
+            ftruncate($handle, 0);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+            fwrite($handle, wp_json_encode(['started' => time(), 'type' => (string) $type]));
+            fflush($handle);
+            self::$creating = $handle;
+            return true;
+        }
+
+        private static function releaseCreating()
+        {
+            if (!self::$creating) {
+                return;
+            }
+            ftruncate(self::$creating, 0);
+            flock(self::$creating, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose(self::$creating);
+            self::$creating = null;
+        }
+
+        private static function creatingStarted($handle)
+        {
+            rewind($handle);
+            $data = json_decode((string) stream_get_contents($handle), true);
+            return is_array($data) && !empty($data['started']) ? (int) $data['started'] : 0;
+        }
+
+        /**
+         * The backup being made right now, for the page: ['started' => time, 'type' => …], or null. A lock that can be
+         * taken belongs to nobody, whatever its file still says.
+         */
+        public static function runningBackup()
+        {
+            if (self::$creating) {
+                return null; // This request is the one making it
+            }
+            $folder = self::backupDir();
+            $path   = $folder ? $folder . '/' . self::CREATING : '';
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $handle = $path && is_file($path) ? @fopen($path, 'r') : false;
+            if (!$handle) {
+                return null;
+            }
+            $wouldBlock = 0;
+            $free       = flock($handle, LOCK_SH | LOCK_NB, $wouldBlock);
+            $running    = null;
+            $uploading  = $free ? self::uploadInProgress() : 0;
+            if ($uploading) {
+                $running = ['started' => $uploading, 'type' => 'full', 'uploading' => true];
+            }
+            if (!$free && $wouldBlock) {
+                rewind($handle);
+                $data    = json_decode((string) stream_get_contents($handle), true);
+                $running = [
+                    'started' => is_array($data) && !empty($data['started']) ? (int) $data['started'] : 0,
+                    'type'    => is_array($data) && in_array($data['type'] ?? '', ['full', 'files', 'mysql'], true) ? $data['type'] : 'full',
+                ];
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($handle);
+            return $running;
+        }
+
+        /**
+         * When an archive waits in the upload queue and its last part ran within the hour (startUpload() touches it), the
+         * time of that part; otherwise 0. A queue that stopped moving does not block backups: after an hour
+         * abandonedUploads() takes over.
+         */
+        private static function uploadInProgress()
+        {
+            $latest = 0;
+            foreach (array_keys(self::queuedUploads()) as $name) {
+                $path = self::isBackupName((string) $name) ? self::findBackup($name) : false;
+                $time = $path ? (int) @filemtime($path) : 0;
+                if ($time > time() - HOUR_IN_SECONDS) {
+                    $latest = max($latest, $time);
+                }
+            }
+            return $latest;
         }
 
         /**
@@ -328,6 +455,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             $stale = array_merge(
                 glob($folder . '/tmp_*') ?: [],
                 self::abandonedClones(),
+                // Uploads nobody confirmed
+                array_filter(glob($folder . '/upload_*.zip') ?: [], function ($path) {
+                    return @filemtime($path) < time() - HOUR_IN_SECONDS;
+                }),
                 // ZipArchive's unfinished output files
                 glob($folder . '/*.zip.*') ?: [],
                 glob(ABSPATH . 'mysql.zip.*') ?: []
@@ -2342,17 +2473,10 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 ]);
             }
 
-            // Determine the type of backup
-            $backupType = pathinfo($xagio_file);
-            $backupType = $backupType["filename"];
-
-            // Check if the backup is a full backup
-            if (strpos($backupType, "full") !== false) {
-                XAGIO_MODEL_BACKUPS::restoreFullBackup($xagio_file);
-            } elseif (strpos($backupType, "files") !== false) {
-                XAGIO_MODEL_BACKUPS::restoreFileBackup($xagio_file);
-            } elseif (strpos($backupType, "mysql") !== false) {
-                XAGIO_MODEL_BACKUPS::restoreMySQLBackup($xagio_file);
+            foreach (['full', 'files', 'mysql'] as $type) {
+                if (strpos(basename($xagio_file), '_' . $type . '_') !== false) {
+                    self::restoreFromPage($type, $xagio_file);
+                }
             }
         }
 
@@ -2379,179 +2503,32 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             return $uploaded;
         }
 
-        public static function restoreFileBackup($preuploaded_file = null)
+        public static function restoreFileBackup()
         {
             check_ajax_referer('xagio_nonce', '_xagio_nonce');
-
-            if (!current_user_can('manage_options')) {
-                wp_send_json_error(['message' => 'Permission denied'], 403);
-            }
-
-            $xagio_backup = null;
-
-            if ($preuploaded_file != null) {
-
-                $xagio_backup = $preuploaded_file;
-
-            } else {
-
-                // Include the necessary WordPress file handling functions
-                if (!function_exists('wp_handle_upload')) {
-                    require_once(ABSPATH . 'wp-admin/includes/file.php');
-                }
-
-                if (!isset($_FILES["file"])) {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Failed to upload file backup file! Make sure that PHP uploads are allowed on your server and maximum upload size is enough to support file backup size.",
-                    ]);
-                }
-
-                $upload_overrides = array('test_form' => false);
-
-                // Use wp_handle_upload to manage file uploads
-                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
-
-                if ($uploaded_file && !isset($uploaded_file['error'])) {
-                    $xagio_backup = $uploaded_file['file'];
-                    self::guardTemp($xagio_backup);
-                } else {
-                    // Handle upload error
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "File upload failed: " . $uploaded_file['error'],
-                    ]);
-                }
-
-            }
-
-            $restoreFolder = self::tempPath();
-            xagio_mkdir($restoreFolder);
-
-            if (!class_exists("ZipArchive")) {
-                xagio_jsonc([
-                    "status"  => "error",
-                    "message" => "ZipArchive is not installed.",
-                ]);
-            } else {
-                $zip = new xagio_ZipArchiveX();
-                $res = $zip->open($xagio_backup);
-                if ($res === true) {
-                    $zip->extractTo($restoreFolder);
-                    $zip->close();
-                } else {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "ZipArchive failed to unzip the backup zip file.",
-                    ]);
-                }
-            }
-
-            // Not index.php: the backup archive deliberately leaves out WordPress core files from the root
-            if (!file_exists($restoreFolder . "/wp-content")) {
-                xagio_jsonc([
-                    "status"  => "error",
-                    "message" => "This archive is not a valid file backup: the wp-content folder is missing from it.",
-                ]);
-            }
-
-            // Remove MySQL Backup if any, before it can reach the root
-            self::removePath($restoreFolder . "/mysql.zip");
-
-            // Copy over the files
-            XAGIO_MODEL_CLONE::recurseCopy(
-                rtrim($restoreFolder, DIRECTORY_SEPARATOR), rtrim(ABSPATH, DIRECTORY_SEPARATOR)
-            );
-
-            self::deleteTemp($restoreFolder);
-
-            xagio_jsonc([
-                "status"  => "success",
-                "message" => "File backup has been restored.",
-            ]);
-
-
+            self::restoreFromPage('files');
         }
 
-        public static function restoreMySQLBackup($preuploaded_file = null)
+        public static function restoreMySQLBackup()
         {
             check_ajax_referer('xagio_nonce', '_xagio_nonce');
-
-            if (!current_user_can('manage_options')) {
-                wp_send_json_error(['message' => 'Permission denied'], 403);
-            }
-
-            $start_time = new DateTime();
-            $xagio_backup     = null;
-
-            if ($preuploaded_file != null) {
-
-                $xagio_backup = $preuploaded_file;
-
-            } else {
-
-                if (!isset($_FILES["file"])) {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Failed to upload database backup file! Make sure that PHP uploads are allowed on your server and maximum upload size is enough to support database backup size.",
-                    ]);
-                }
-
-                // Include the necessary WordPress file handling functions
-                if (!function_exists('wp_handle_upload')) {
-                    require_once(ABSPATH . 'wp-admin/includes/file.php');
-                }
-
-                $upload_overrides = array('test_form' => false);
-
-                // Use wp_handle_upload to manage file uploads
-                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
-
-                if ($uploaded_file && !isset($uploaded_file['error'])) {
-                    $xagio_backup = $uploaded_file['file'];
-                    self::guardTemp($xagio_backup);
-                } else {
-                    // Handle upload error
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Failed to upload the file: " . $uploaded_file['error'],
-                    ]);
-                }
-
-            }
-
-
-            $file_size = xagio_filesize($xagio_backup);
-
-            // Restore MySQL
-            $log          = [];
-            $mysql_result = XAGIO_MODEL_BACKUPS::restoreMySQL(
-                $xagio_backup, $log
-            );
-
-            // Delete the uploaded file after processing
-            wp_delete_file($xagio_backup);
-
-            if ($mysql_result !== true) {
-                xagio_jsonc($mysql_result);
-            }
-
-            wp_logout();
-
-            $end_time = new DateTime();
-
-            $total_time = $start_time->diff($end_time);
-            $total_time = $total_time->format("%i minutes %s seconds");
-
-            xagio_jsonc([
-                "status"  => "success",
-                "message" => "Database backup has been restored. It took $total_time to import $file_size of data into the database. Refreshing this page...",
-                "log"     => $log,
-            ]);
-
+            self::restoreFromPage('mysql');
         }
 
-        public static function restoreFullBackup($preuploaded_file = null)
+        public static function restoreFullBackup()
+        {
+            check_ajax_referer('xagio_nonce', '_xagio_nonce');
+            self::restoreFromPage('full');
+        }
+
+        /**
+         * Restores a backup from this website's own list, or an uploaded one. A backup that may be of another website is
+         * first only answered with a question; its upload waits in the backup folder for the answer.
+         *
+         * @param string      $type 'full', 'files' or 'mysql'.
+         * @param string|null $file Null for an upload.
+         */
+        private static function restoreFromPage($type, $file = null)
         {
             check_ajax_referer('xagio_nonce', '_xagio_nonce');
 
@@ -2559,118 +2536,72 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                 wp_send_json_error(['message' => 'Permission denied'], 403);
             }
 
-            $xagio_backup = null;
+            $answer = function ($status, $message, $more = []) {
+                xagio_jsonc(array_merge(['status' => $status, 'message' => $message], $more));
+            };
 
-            if ($preuploaded_file != null) {
-
-                $xagio_backup = $preuploaded_file;
-
-            } else {
-
-                if (!isset($_FILES["file"])) {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Failed to upload backup file! Make sure that PHP uploads are allowed on your server and maximum upload size is enough to support backup size.",
-                    ]);
+            $confirmed = isset($_POST['confirmed']) ? sanitize_text_field(wp_unslash($_POST['confirmed'])) === '1' : null;
+            $name      = $file ? basename($file) : '';
+            if (!$file && isset($_POST['uploaded'])) {
+                $uploaded = sanitize_text_field(wp_unslash($_POST['uploaded']));
+                $waiting  = self::backupDir() . '/upload_' . $uploaded . '.zip';
+                $file     = self::tempPath('.zip');
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+                if (!preg_match('/^[0-9a-f]{64}$/', $uploaded) || !@rename($waiting, $file)) {
+                    $answer('error', 'The uploaded backup is no longer there. The website was not changed. Please upload it again.');
                 }
-
-                // Include the necessary WordPress file handling functions
+                $name = isset($_POST['name']) ? sanitize_file_name(wp_unslash($_POST['name'])) : '';
+            } else if (!$file) {
+                if (!isset($_FILES['file'])) {
+                    $answer('error', 'Failed to upload the backup! Make sure that PHP uploads are allowed on your server and maximum upload size is enough to support backup size.');
+                }
                 if (!function_exists('wp_handle_upload')) {
                     require_once(ABSPATH . 'wp-admin/includes/file.php');
                 }
-
-                $upload_overrides = array('test_form' => false);
-
-                // Use wp_handle_upload to manage file uploads
-                $uploaded_file = self::receiveUpload($_FILES['file'], $upload_overrides);
-
-                if ($uploaded_file && !isset($uploaded_file['error'])) {
-                    $xagio_backup = $uploaded_file['file'];
-                    self::guardTemp($xagio_backup);
-
-                } else {
-                    // Handle upload error
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Failed to upload the file: " . $uploaded_file['error'],
-                    ]);
+                $name = isset($_FILES['file']['name']) ? sanitize_file_name(wp_unslash($_FILES['file']['name'])) : '';
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+                $upload = self::receiveUpload($_FILES['file'], ['test_form' => false]);
+                if (!$upload || isset($upload['error'])) {
+                    $answer('error', 'Failed to upload the file: ' . ($upload ? $upload['error'] : ''));
                 }
-
+                $file = $upload['file'];
+                self::guardTemp($file);
             }
 
-            $restoreFolder = self::tempPath();
-            xagio_mkdir($restoreFolder);
+            if ($confirmed === false) {
+                $answer('cancelled', 'The website was not changed.');
+            }
 
-            // Unzip the backup to the restore folder
-            if (!class_exists("ZipArchive")) {
-                xagio_jsonc([
-                    "status"  => "error",
-                    "message" => "ZipArchive is not installed.",
-                ]);
-            } else {
-                $zip = new xagio_ZipArchiveX();
-                $res = $zip->open($xagio_backup);
-                if ($res === true) {
-                    $res = $zip->extractTo($restoreFolder);
-                    $zip->close();
-                } else {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "ZipArchive failed to unzip the backup zip file.",
-                    ]);
+            if ($confirmed === null) {
+                try {
+                    $other = XAGIO_MODEL_RESTORE::otherWebsite($file, $name, $type);
+                } catch (Throwable $ex) {
+                    $answer('error', $ex->getMessage() . ' The website was not changed.');
+                }
+                if ($other !== null) {
+                    $question = ['site' => $other, 'here' => home_url(), 'name' => $name, 'type' => $type];
+                    if (isset(self::$tempPaths[$file])) {
+                        $question['uploaded'] = bin2hex(random_bytes(32));
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+                        if (!@rename($file, self::backupDir() . '/upload_' . $question['uploaded'] . '.zip')) {
+                            $answer('error', 'The uploaded backup could not be kept. The website was not changed.');
+                        }
+                    }
+                    $answer('confirm', $other !== '' ? 'This is a backup of another website.' : 'It is not certain that this is a backup of this website.', $question);
                 }
             }
 
-            // If we fail to extract the zip, return the error
-            if ($res == false) {
-                xagio_jsonc([
-                    "status"  => "error",
-                    "message" => "Uploaded but failed to unzip the backup! Make sure that file is not damaged and all backup related files are inside!",
-                ]);
+            $started = XAGIO_MODEL_RESTORE::begin($name);
+            if ($started !== true) {
+                $answer('error', $started . ' The website was not changed.');
             }
+            $result = XAGIO_MODEL_RESTORE::run($file, $name, $type);
 
-            // Check the file structure
-            $core_files = [
-                "wp-content",
-                "mysql.zip",
-                "wp-config.php"
-            ];
-
-            foreach ($core_files as $core_file) {
-                if (!file_exists($restoreFolder . "/" . $core_file)) {
-                    xagio_jsonc([
-                        "status"  => "error",
-                        "message" => "Backup archive is damaged! Backup core file << " . $core_file . " >> is missing from this archive. Either add it back in, or use a different valid backup archive!",
-                    ]);
-                }
+            // The users are those of the backup now
+            if ($result['status'] === 'success' && $type !== 'files') {
+                wp_logout();
             }
-
-            // Take the dump out first, so it is never copied into the root
-            $dumpFile = self::takeDump($restoreFolder);
-
-            // Copy over the files
-            XAGIO_MODEL_CLONE::recurseCopy(
-                rtrim($restoreFolder, DIRECTORY_SEPARATOR), rtrim(ABSPATH, DIRECTORY_SEPARATOR)
-            );
-
-            // Restore MySQL
-            $mysql_result = XAGIO_MODEL_BACKUPS::restoreMySQL($dumpFile);
-            self::deleteTemp($dumpFile);
-
-            // Remove files
-            self::deleteTemp($restoreFolder);
-
-            if ($mysql_result !== true) {
-                xagio_jsonc($mysql_result);
-            }
-
-            wp_logout();
-
-            xagio_jsonc([
-                "status"  => "success",
-                "message" => "Successfully restored full backup! Refreshing this page...",
-            ]);
-
+            xagio_jsonc($result);
         }
 
         // Function that truncates backups based on a set limit
@@ -3038,6 +2969,16 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
         private static function runCloneBackup($type, $deleteAfterDownload)
         {
+            $claimed = self::claimCreating($type);
+            if ($claimed !== true) {
+                return [
+                    "status"  => "error",
+                    "message" => $claimed
+                ];
+            }
+
+            self::noLimits();
+
             // Check whether the folders exist (if not, make them)
             $backupFolder = self::makeBackupDir();
             if (!$backupFolder) {
@@ -3184,14 +3125,12 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
             }
 
             try {
-                // Zipping a whole site in one request takes minutes and a lot of memory.
-                // Lift the PHP defaults where the host allows it; hard host caps still apply.
-                if (function_exists('set_time_limit')) {
-                    @set_time_limit(0);
+                $claimed = self::claimCreating($type);
+                if ($claimed !== true) {
+                    return self::handleOutput($createID, 'error', $claimed);
                 }
-                if (function_exists('wp_raise_memory_limit')) {
-                    wp_raise_memory_limit('admin');
-                }
+
+                self::noLimits();
 
                 // Update keys first
                 XAGIO_SYNC::getBackupSettings();
@@ -3272,9 +3211,9 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                     return self::handleOutput($createID, "error", "Failed to create a backup. The zip archive is empty.");
                 }
 
-                // Done with the temp files, don't keep them around during a long upload
+                // Done with the temp files, don't keep them around during a long upload. The backup itself goes on: keep its lock
                 unset(self::$tempPaths[$backupFile]);
-                self::cleanupTemp();
+                self::cleanupTemp(false);
 
                 // Start uploading the backup to the remote server
                 $upload_status = self::uploadToRemoteServer($backupLocation, $xagio_tokens, $backupFile, $siteName, $createID);
@@ -3302,6 +3241,22 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
                     self::finishUpload($backupFile);
                 }
 
+            }
+        }
+
+        /**
+         * Zipping a whole site in one request takes minutes and a lot of memory. Lift the PHP defaults where the host
+         * allows it; hard host caps still apply, and what such a kill leaves behind is removed by sweepTemp().
+         * A proxy that stops waiting (nginx answers 504 after 60 s) must not stop the backup either.
+         */
+        public static function noLimits()
+        {
+            ignore_user_abort(true);
+            if (function_exists('set_time_limit')) {
+                @set_time_limit(0);
+            }
+            if (function_exists('wp_raise_memory_limit')) {
+                wp_raise_memory_limit('admin');
             }
         }
 
@@ -3495,8 +3450,17 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
                 // Create data file and handle rows in batches
                 $sqlFilePath = $backupFolder . "/" . $i_file . "_" . $table . "_data.sql";
-                $batchSize   = 1000; // Adjust based on your needs
+                $batchSize   = 1000;
                 $offset      = 0;
+
+                // With OFFSET every batch reads all rows before it again, which takes many minutes on a large table.
+                // A table with a one-column primary key is read in order of that key, from where the last batch ended
+                $key  = null;
+                $last = null;
+                $keys = $wpdb->get_results("SHOW KEYS FROM `$table` WHERE Key_name = 'PRIMARY'", ARRAY_A);
+                if (is_array($keys) && count($keys) === 1) {
+                    $key = $keys[0]['Column_name'];
+                }
 
                 // Initialize the file using wp_filesystem
                 $wp_filesystem->put_contents($sqlFilePath, '', 0777);
@@ -3513,14 +3477,26 @@ if (!class_exists("XAGIO_MODEL_BACKUPS")) {
 
                 while (true) {
                     // Get a batch of rows
-                    $rows = $wpdb->get_results(
-                        $wpdb->prepare(
-                            "SELECT * FROM `$table` LIMIT %d OFFSET %d", $batchSize, $offset
-                        ), ARRAY_A
-                    );
+                    if ($key === null) {
+                        $query = $wpdb->prepare("SELECT * FROM `$table` LIMIT %d OFFSET %d", $batchSize, $offset);
+                    } else if ($last === null) {
+                        $query = $wpdb->prepare("SELECT * FROM `$table` ORDER BY `$key` LIMIT %d", $batchSize);
+                    } else {
+                        $query = $wpdb->prepare("SELECT * FROM `$table` WHERE `$key` > %s ORDER BY `$key` LIMIT %d", $last, $batchSize);
+                    }
+                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                    $rows = $wpdb->get_results($query, ARRAY_A);
 
+                    if (empty($rows) && $wpdb->last_error) {
+                        // A half table in the backup would be restored as if it were whole
+                        call_user_func_array('fclose', array($fileHandle));
+                        return false;
+                    }
                     if (empty($rows)) {
                         break;
+                    }
+                    if ($key !== null) {
+                        $last = $rows[count($rows) - 1][$key];
                     }
 
                     $insertData = '';

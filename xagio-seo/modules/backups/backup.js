@@ -285,13 +285,59 @@
 
                 xagioModal("Are you sure?", "This will restore the selected backup. Continue?", function (yes) {
                     if (yes) {
-                        button.disable();
-                        $.post(xagio_data.wp_post, 'action=xagio_restore_backup&url=' + url, function (d) {
+                        let restore = function (answer) {
                             button.disable();
-                            xagioNotify(d.status == 'success' ? 'success' : 'danger', d.message)
-                        });
+                            $.post(xagio_data.wp_post, 'action=xagio_restore_backup&url=' + encodeURIComponent(url) + answer, function (d) {
+                                button.disable();
+                                if (d.status == 'confirm') {
+                                    backup.confirmOtherWebsite(d, function (yes) {
+                                        if (yes) restore('&confirmed=1');
+                                    });
+                                    return;
+                                }
+                                backup.restoreDone(d);
+                            }).fail(function () {
+                                button.disable();
+                                xagioNotify('danger', backup.noAnswer);
+                            });
+                        };
+                        restore('');
                     }
                 })
+            });
+        },
+
+        noAnswer: 'The server did not answer. The restore may still be running: check the website again in a few minutes before you start another one.',
+
+        restoreDone: function (d) {
+            xagioNotify(d.status == 'success' ? 'success' : 'danger', xagioEsc(d.message));
+            if (d.status == 'success') {
+                // The database may have other users and settings now
+                setTimeout(function () {
+                    // WordPress asks before leaving once it sees that the session is over
+                    $(window).off('beforeunload.wp-auth-check');
+                    document.location.reload();
+                }, 10000);
+            }
+        },
+
+        // The answer to a backup that may be of another website
+        confirmOtherWebsite: function (d, callback) {
+            let here = '<b>' + xagioEsc(d.here) + '</b>';
+            let message = d.site
+                ? 'This is a backup of <b>' + xagioEsc(d.site) + '</b>, but this website is ' + here + '.'
+                : 'The backup <b>' + xagioEsc(d.name) + '</b> does not say which website it is of. This website is ' + here + '.';
+            message += '<br><br>If you continue, ' + (d.type == 'files'
+                ? 'the files of the backup replace those on ' + here + '. The database is not changed. '
+                : 'the backup replaces what is on ' + here + ' now, with its users and passwords. ');
+            message += 'This cannot be undone. The website keeps its own address, its wp-config.php and its connection to Xagio.';
+
+            let answered = false;
+            xagioModal('Backup of another website?', message, function (yes) {
+                if (!answered) {
+                    answered = true;
+                    callback(yes);
+                }
             });
         },
 
@@ -308,20 +354,31 @@
         },
 
         uploadBackup: function (file, actionUrl) {
+            let formData = new FormData();
+            formData.append('file', file);
+            formData.append('_xagio_nonce', xagio_data.nonce);
+            backup.sendRestore(formData, actionUrl);
+        },
+
+        sendRestore: function (formData, actionUrl) {
 
             dropArea.fadeOut('fast', function () {
                 restore_progress.fadeIn();
             })
 
-            let formData = new FormData();
-            formData.append('file', file);
-            formData.append('_xagio_nonce', xagio_data.nonce);
-
-            // Optional: Validate file type here if necessary
-
             let progress_bar = restore_progress.find('.xagio-progress');
             let bar = restore_progress.find('.xagio-progress-bar');
             let status = $('.restore-status');
+
+            let finish = function (delay) {
+                progress_bar.removeClass('xagio-progress-bar-infinite');
+                bar.css('width', '100%');
+                setTimeout(function () {
+                    restore_progress.fadeOut('fast', function () {
+                        dropArea.fadeIn();
+                    });
+                }, delay);
+            };
 
             $.ajax({
                        url        : actionUrl,
@@ -336,7 +393,7 @@
                                    let percent = Math.ceil((e.loaded / e.total) * 100);
                                    bar.css('width', percent + '%').text(percent + '%');
                                    if (percent == 100) {
-                                       bar.text(' ');
+                                       bar.text(' ');
                                        status.html('<i class="xagio-icon xagio-icon-sync xagio-icon-spin"></i> Restoring...');
                                        progress_bar.addClass('xagio-progress-bar-infinite');
                                    }
@@ -348,23 +405,32 @@
                            bar.css('width', '0%');
                        },
                        success    : function (response) {
-                           if (response.status == 'error') {
-                               status.html('<i class="xagio-icon xagio-icon-close"></i> ' + response.message);
-                           } else {
-                               status.html('<i class="xagio-icon xagio-icon-check"></i> Restore completed!');
-                           }
-                           progress_bar.removeClass('xagio-progress-bar-infinite');
-                           bar.css('width', '100%');
-
-                           setTimeout(function () {
-                               restore_progress.fadeOut('fast', function () {
-                                   dropArea.fadeIn();
+                           if (response.status == 'confirm') {
+                               status.html('<i class="xagio-icon xagio-icon-info"></i> Waiting for your answer...');
+                               finish(0);
+                               backup.confirmOtherWebsite(response, function (yes) {
+                                   let answer = new FormData();
+                                   answer.append('uploaded', response.uploaded);
+                                   answer.append('name', response.name);
+                                   answer.append('confirmed', yes ? '1' : '0');
+                                   answer.append('_xagio_nonce', xagio_data.nonce);
+                                   if (yes) {
+                                       backup.sendRestore(answer, actionUrl);
+                                   } else {
+                                       $.ajax({url: actionUrl, type: 'POST', data: answer, contentType: false, processData: false});
+                                   }
                                });
-                           }, 5000);
-
+                               return;
+                           }
+                           let icon = response.status == 'success' ? 'check' : 'close';
+                           status.html('<i class="xagio-icon xagio-icon-' + icon + '"></i> ' + xagioEsc(response.message));
+                           finish(10000);
+                           backup.restoreDone(response);
                        },
                        error      : function () {
-                           xagioNotify('danger', 'An error occurred during the restore process.');
+                           status.html('<i class="xagio-icon xagio-icon-close"></i> ' + backup.noAnswer);
+                           finish(10000);
+                           xagioNotify('danger', backup.noAnswer);
                        }
                    });
         },
@@ -421,6 +487,15 @@
                             if (d.status == 'success') {
                                 //document.location.reload();
                             }
+                        }).fail(function (xhr) {
+                            button.disable();
+                            backup_progress.fadeOut();
+                            if ([0, 502, 503, 504].indexOf(xhr.status) === -1) {
+                                xagioNotify('danger', 'The backup failed: the server answered with an error (' + xhr.status + ').');
+                                return;
+                            }
+                            // A proxy stops waiting after a minute or so, while a large site's backup goes on for longer
+                            xagioNotify('warning', 'The server stopped waiting before the backup was finished. It may still be running: reload this page in a few minutes to see it under Restore.', false, 20);
                         });
                     }
                 })

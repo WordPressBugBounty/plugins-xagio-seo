@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.66
+Stable tag: 7.1.0.68
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -239,6 +239,17 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.68 =
+* 🐞 Fix: only one backup of a website is created at a time. A second click while a backup is being created or uploaded is refused with a clear message, and the Backup & Restore page shows the backup that is running.
+
+= 7.1.0.67 =
+* 🐞 Fix: a restore from the plugin's own Backup & Restore page either finishes or puts the website back as it was. Before, a damaged backup, an error in its database or a stopped server could leave it half restored.
+* 🔒 A backup of another website is no longer restored without asking. If you continue, the website keeps its own address and its connection to Xagio, also when the two websites use different table prefixes.
+* 🔒 A restore never replaces wp-config.php.
+* ⚙️ A backup made by version 6 whose database cannot be restored is now refused before anything is changed.
+* 🐞 Fix: creating a full backup of a large website no longer stops at the server's time limit, and a backup the server stopped leaves no files behind.
+* ⚙️ A restore now checks the free disk space first, and refuses with a clear message when there is not enough, before anything is changed.
+
 = 7.1.0.66 =
 * 🐞 Fix: a temporary error on the Xagio server during the daily license check no longer disconnects the website; only a clear refusal of the license does.
 * 🐞 Fix: if the server stops PHP in the middle of a restore started from the Xagio panel, the next visit puts the website back as it was, or finishes the restore if the backup was already in place, and Xagio is told the result.

@@ -121,6 +121,18 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                     <p class="xagio-text-info">A list of locally stored backups on this server for this website. They are removed automatically after 72 hours.</p>
 
                     <div class="backups"><?php
+                        $xagio_running = XAGIO_MODEL_BACKUPS::runningBackup();
+                        if ($xagio_running):
+                            ?>
+                            <div class="backup-template backup-running">
+                                <div class="backup-description">
+                                    <h3 class="backup-type <?php echo esc_attr($xagio_running['type']); ?>"><i class="xagio-icon xagio-icon-sync xagio-icon-spin"></i> <?php echo empty($xagio_running['uploading']) ? 'Running' : 'Uploading'; ?></h3>
+                                    <h3 class="backup-name"><?php echo esc_html(!empty($xagio_running['uploading']) ? 'Last part sent ' . gmdate("F d Y H:i:s", $xagio_running['started']) : ($xagio_running['started'] ? 'Started ' . gmdate("F d Y H:i:s", $xagio_running['started']) : 'Being created')); ?></h3>
+                                </div>
+                            </div>
+                        <?php
+                        endif;
+
                         $xagio_backups  = XAGIO_MODEL_BACKUPS::listBackups('full');
                         if (!empty($xagio_backups)):
 
@@ -318,6 +330,18 @@ $XAGIO_MEMBERSHIP_INFO = get_option('XAGIO_ACCOUNT_DETAILS');
                     <p class="xagio-text-info">A list of locally stored backups on this server for this website. They are removed automatically after 72 hours.</p>
 
                     <div class="backups"><?php
+                        $xagio_running = XAGIO_MODEL_BACKUPS::runningBackup();
+                        if ($xagio_running):
+                            ?>
+                            <div class="backup-template backup-running">
+                                <div class="backup-description">
+                                    <h3 class="backup-type <?php echo esc_attr($xagio_running['type']); ?>"><i class="xagio-icon xagio-icon-sync xagio-icon-spin"></i> <?php echo empty($xagio_running['uploading']) ? 'Running' : 'Uploading'; ?></h3>
+                                    <h3 class="backup-name"><?php echo esc_html(!empty($xagio_running['uploading']) ? 'Last part sent ' . gmdate("F d Y H:i:s", $xagio_running['started']) : ($xagio_running['started'] ? 'Started ' . gmdate("F d Y H:i:s", $xagio_running['started']) : 'Being created')); ?></h3>
+                                </div>
+                            </div>
+                        <?php
+                        endif;
+
                         $xagio_backups  = XAGIO_MODEL_BACKUPS::listBackups('full');
                         if (!empty($xagio_backups)):
 
