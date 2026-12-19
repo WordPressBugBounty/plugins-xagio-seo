@@ -3556,8 +3556,13 @@ const COMPETITION_FAILED_ICON = '<i class="xagio-icon xagio-icon-warning" style=
                         let suggestion_keywords = $(".suggestion-keywords");
                         suggestion_keywords.empty();
 
-                        if (!d.hasOwnProperty('data')) {
-                            suggestion_keywords.append('<td colspan="9" class="xagio-text-center"><i class="xagio-icon xagio-icon-warning"></i> An error occurred, please try again later.</td>');
+                        // The keywords came without search volumes: shown as "—", never as 0
+                        let no_volumes = d.volumes_unavailable === true;
+                        $('.suggestion-volumes-note').toggleClass('xagio-hidden', !no_volumes);
+
+                        if (!d.hasOwnProperty('data') || d.status !== 'success' || !Array.isArray(d.data)) {
+                            let message = d.status === 'error' && d.message ? d.message : 'An error occurred, please try again later.';
+                            suggestion_keywords.append($('<td colspan="9" class="xagio-text-center"></td>').text(' ' + message).prepend('<i class="xagio-icon xagio-icon-warning"></i>'));
                             return;
                         }
 
@@ -3625,12 +3630,18 @@ const COMPETITION_FAILED_ICON = '<i class="xagio-icon xagio-icon-warning" style=
                                 tr.append('<td><div contenteditable="true" class="keywordInput" data-target="keyword">' +
                                           keyword.keyword + '</div></td>');
 
-                                tr.append('<td class="xagio-text-center ' + volume_color +
-                                          '"><div contenteditable="true" class="keywordInput" data-target="volume">' +
-                                          search_preview.parseNumber(keyword.volume) + '</div></td>');
-                                tr.append('<td class="xagio-text-center ' + cpc_color +
-                                          '"><div contenteditable="true" class="keywordInput" data-target="cpc">' +
-                                          keyword.cpc + '</div></td>');
+                                if (no_volumes) {
+                                    // Empty cells, as for any keyword without metrics, so "—" never reaches a group
+                                    tr.append('<td class="xagio-text-center"><div contenteditable="true" class="keywordInput xagio-no-volume" data-target="volume"></div></td>');
+                                    tr.append('<td class="xagio-text-center"><div contenteditable="true" class="keywordInput xagio-no-volume" data-target="cpc"></div></td>');
+                                } else {
+                                    tr.append('<td class="xagio-text-center ' + volume_color +
+                                              '"><div contenteditable="true" class="keywordInput" data-target="volume">' +
+                                              search_preview.parseNumber(keyword.volume) + '</div></td>');
+                                    tr.append('<td class="xagio-text-center ' + cpc_color +
+                                              '"><div contenteditable="true" class="keywordInput" data-target="cpc">' +
+                                              keyword.cpc + '</div></td>');
+                                }
 
                                 tr.append('<td data-target="intitle" class="xagio-text-center"><div contenteditable="true" class="keywordInput" data-target="intitle">' +
                                           search_preview.parseNumber(keyword.intitle) + '</div></td>');

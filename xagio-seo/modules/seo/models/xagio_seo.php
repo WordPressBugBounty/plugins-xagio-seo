@@ -2812,6 +2812,8 @@ if (!class_exists('XAGIO_MODEL_SEO')) {
             ];
 
             $keywords = [];
+            // A suggestion list with a failed fetch in it is shown, but not kept for a week
+            $complete = TRUE;
 
             foreach ($letters as $letter) {
 
@@ -2826,25 +2828,49 @@ if (!class_exists('XAGIO_MODEL_SEO')) {
                 }
 
                 $data = xagio_file_get_contents('http://www.google.com/complete/search?hl=en&client=firefox&cp=' . $pos . '&q=' . urlencode($a));
-                if (($data = json_decode($data, true)) !== null) {
+                $data = json_decode((string)$data, true);
+                if (is_array($data) && isset($data[1]) && is_array($data[1])) {
                     $keywords = array_merge($keywords, $data[1]);
+                } else {
+                    $complete = FALSE;
                 }
 
             }
 
-            $keywords_new = [];
+            $keywords_new  = [];
+            $keywords_data = [];
             if (!empty($keywords)) {
                 $keywords = array_values(array_unique($keywords));
 
-                $keywords_data = XAGIO_API::apiRequest(
+                $xagio_http_code = 0;
+                $xagio_body      = NULL;
+                XAGIO_API::apiRequest(
                     $apiEndpoint = 'get_volume_cpc', $method = 'POST', $xagio_args = [
                     'keywords' => join(',', $keywords),
-                ], $xagio_http_code, $without_license = TRUE
+                ], $xagio_http_code, $without_license = TRUE, $download = false, $xagio_body
                 );
+
+                // Only a list from a 200 is an answer. Otherwise the keywords are shown without volumes (not as 0), and not kept
+                $keywords_data = $xagio_http_code == 200 ? json_decode((string)$xagio_body, TRUE) : NULL;
+                if (!is_array($keywords_data) || array_values($keywords_data) !== $keywords_data) {
+                    foreach ($keywords as $keyword) {
+                        $keywords_new[] = [
+                            'keyword' => $keyword,
+                            'volume'  => NULL,
+                            'cpc'     => NULL,
+                        ];
+                    }
+                    xagio_jsonc([
+                        'status'              => 'success',
+                        'message'             => 'Search volumes aren\'t shown for suggestions. Add keywords to a group and use Get Volume & CPC to see them.',
+                        'data'                => $keywords_new,
+                        'volumes_unavailable' => TRUE,
+                    ]);
+                }
 
                 foreach ($keywords as $keyword) {
                     foreach ($keywords_data as $keyword_data) {
-                        if ($keyword_data['keyword'] == $keyword) {
+                        if (is_array($keyword_data) && isset($keyword_data['keyword']) && $keyword_data['keyword'] == $keyword) {
                             $keywords_new[] = $keyword_data;
                             continue 2;
                         }
@@ -2860,6 +2886,11 @@ if (!class_exists('XAGIO_MODEL_SEO')) {
                 usort($keywords_new, function ($a, $b) {
                     return $b['volume'] - $a['volume'];
                 });
+            }
+
+            // Panels before the 503 answered a failure with an empty list too, so volumes found nowhere are not kept
+            if (!$complete || (empty($keywords_data) && !empty($keywords))) {
+                xagio_json('success', 'Keyword Suggestions completed!', $keywords_new);
             }
 
             $suggestion_data[$originalKeyword] = $keywords_new;

@@ -108,10 +108,20 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
                 self::dropTables(self::OLD_PREFIX);
                 return self::conclude('success', self::$marker['success'] . " Please check the website's connection to Xagio.");
             }
-            if (self::rollBack()) {
-                return self::conclude('error', $reason . ' The website was not changed.');
+            $complete = self::rollBack();
+            return self::conclude('error', self::failure($complete, $reason), !$complete);
+        }
+
+        // The first sentence says what the website is left with: the panel shows this message as it is
+        private static function failure($complete, $reason)
+        {
+            if (!$complete) {
+                return 'Restore failed partway: some files could not be put back, so the website may be partly restored. Please check it. ' . $reason;
             }
-            return self::conclude('error', $reason . ' Some files could not be put back, please check the website.', true);
+            if (self::$marker['phase'] === 'files') {
+                return 'Restore failed: the website was put back as it was. ' . $reason;
+            }
+            return 'Restore failed: the website was not changed. ' . $reason;
         }
 
         private static function conclude($status, $message, $keepFolder = false)
@@ -199,10 +209,11 @@ if (!class_exists('XAGIO_MODEL_RESTORE')) {
             }
 
             $tries = isset(self::$marker['tries']) ? self::$marker['tries'] + 1 : 1;
+            $reason = 'The server stopped the restore before it was finished.';
             if (self::rollBack()) {
-                self::conclude('error', 'The server stopped the restore before it was finished. The website was not changed.');
+                self::conclude('error', self::failure(true, $reason));
             } else if ($tries >= self::MAX_TRIES) {
-                self::conclude('error', 'The server stopped the restore before it was finished. Some files could not be put back, please check the website.', true);
+                self::conclude('error', self::failure(false, $reason), true);
             } else {
                 self::writeMarker(array_merge(self::$marker, ['tries' => $tries, 'next' => time() + MINUTE_IN_SECONDS]));
                 self::unlock();

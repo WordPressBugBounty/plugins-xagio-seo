@@ -4334,7 +4334,7 @@ if (!class_exists('XAGIO_API')) {
             }
         }
 
-        public static function apiRequest($apiEndpoint = NULL, $method = 'GET', $xagio_args = [], &$xagio_http_code = FALSE, $without_license = FALSE, $download = false)
+        public static function apiRequest($apiEndpoint = NULL, $method = 'GET', $xagio_args = [], &$xagio_http_code = FALSE, $without_license = FALSE, $download = false, &$xagio_body = NULL)
         {
             if ($apiEndpoint == NULL) {
                 return FALSE;
@@ -4381,6 +4381,8 @@ if (!class_exists('XAGIO_API')) {
                 return FALSE;
             } else {
                 $xagio_http_code = $xagio_response['response']['code'];
+                // For a caller that must tell an empty list from an answer it cannot read
+                $xagio_body = $xagio_response['body'];
 
                 if (empty($xagio_response['body'])) {
                     return FALSE;

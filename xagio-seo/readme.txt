@@ -4,7 +4,7 @@ Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 7.1.0.68
+Stable tag: 7.1.0.69
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -239,6 +239,10 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.69 =
+* 🐞 Fix: keyword suggestions no longer show and keep zero search volumes; volumes there show as a dash, with a pointer to Get Volume & CPC.
+* ⚙️ A failed restore's message now starts with what the website is left with.
+
 = 7.1.0.68 =
 * 🐞 Fix: only one backup of a website is created at a time. A second click while a backup is being created or uploaded is refused with a clear message, and the Backup & Restore page shows the backup that is running.
 

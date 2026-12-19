@@ -277,6 +277,7 @@ $xagio_meta['XAGIO_SEO_SCRIPTS_ENABLE'] = !isset($xagio_meta['XAGIO_SEO_SCRIPTS_
                         </p>
                     </div>
 
+                    <p class="suggestion-volumes-note xagio-hidden"><i class="xagio-icon xagio-icon-warning"></i> Search volumes aren't shown for suggestions. Add keywords to a group and use <b>Get Volume &amp; CPC</b> to see them.</p>
                     <div class="xagio-table-responsive">
                         <table class="xagio-on-page-seo-table keywords">
                             <thead>
