@@ -3,8 +3,8 @@ Contributors: xagio
 Tags: seo, ai seo, aeo, schema, rank tracker
 Requires at least: 5.6
 Tested up to: 7.1
-Requires PHP: 7.0
-Stable tag: 7.1.0.69
+Requires PHP: 7.1
+Stable tag: 7.1.0.71
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -239,6 +239,12 @@ Xagio AI **removes the complexity**, giving you the **fastest, easiest way to ra
 3. Projects
 
 == Changelog ==
+= 7.1.0.71 =
+* 🐞 Fix: a website built by Agent X with an Elementor template now shows your business profile in the header, the footer and on the Contact and Legal pages. Before, the example phone number, address and email of the template could stay there.
+* 🐞 Fix: the maps on such a website show the address from your business profile instead of the example address.
+* ⚙️ If your website has its own logo, Agent X uses it in place of the example logo. Without one, your business name is shown as text.
+* ⚙️ Texts, links and maps you have already changed yourself stay as they are, and websites that are already built do not change.
+
 = 7.1.0.69 =
 * 🐞 Fix: keyword suggestions no longer show and keep zero search volumes; volumes there show as a dash, with a pointer to Get Volume & CPC.
 * ⚙️ A failed restore's message now starts with what the website is left with.

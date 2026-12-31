@@ -803,6 +803,7 @@ if (!class_exists('XAGIO_MODEL_OCW')) {
 
                                     // Merge
                                     $xagio_mergedData = self::combineFieldsIntoJson($xagio_elementorData, $xagio_modifiedData);
+                                    XAGIO_MODEL_TEMPLATE_PROFILE::rememberWritten($post_id, $xagio_elementorData, $xagio_mergedData);
                                     $xagio_mergedData = wp_json_encode($xagio_mergedData);
 
                                     // Update
@@ -1022,7 +1023,7 @@ if (!class_exists('XAGIO_MODEL_OCW')) {
                         $pages[] = 'Home';
                     }
                     self::convertToDrafts($pages);
-                    self::injectContactUsAddress();
+                    self::fillTemplateFromProfile($xagio_ocw_steps['data']);
                     self::xagio_fix_agentx_menu_labels_and_urls();
                 }
 
@@ -2197,29 +2198,28 @@ if (!class_exists('XAGIO_MODEL_OCW')) {
             return false;
         }
 
-        public static function injectContactUsAddress()
+        /** Header, footer, Contact, Legal and maps of an Elementor template get the business profile. */
+        private static function fillTemplateFromProfile($data)
         {
-            $contact_us = XAGIO_MODEL_OCW::getTemplatePage("Contact");
-
-            if (!isset($contact_us->ID)) {
-                $contact_us = XAGIO_MODEL_OCW::getTemplatePage("Contact Us");
+            $editor = empty($data['editor_type']) ? 'elementor' : $data['editor_type'];
+            $key    = isset($data['template_key']) ? basename((string) $data['template_key']) : '';
+            if ($editor !== 'elementor' || $key === '') {
+                return;
             }
 
-            if (isset($contact_us->ID)) {
-                $location = self::xagio_get_location_string();
-                if ($location === '') return false;
-
-                $xagio_elementor_data = get_post_meta($contact_us->ID, '_elementor_data', TRUE);
-                if (!is_array($xagio_elementor_data)) {
-                    $xagio_elementor_data = json_decode($xagio_elementor_data, true);
+            // The build itself is done: a problem here must not keep it from finishing
+            try {
+                $kit = XAGIO_MODEL_TEMPLATE_PROFILE::readKit(XAGIO_PATH . '/templates/elementor/' . $key . '.zip');
+                if ($kit && XAGIO_MODEL_TEMPLATE_PROFILE::applyToSite($data['posts'] ?? [], $kit)) {
+                    self::clearElementorCache();
                 }
+            } catch (\Throwable $e) {
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('Xagio Agent X, business profile: ' . $e->getMessage());
+            }
 
-                $data           = XAGIO_MODEL_AI::elementorReplaceMapAddress($xagio_elementor_data, $location);
-                $xagio_elementor_data = json_encode($data);
-
-                update_post_meta($contact_us->ID, '_elementor_data', wp_slash($xagio_elementor_data));
-
-                XAGIO_MODEL_OCW::clearElementorCache();
+            foreach ((array) ($data['posts'] ?? []) as $post_id) {
+                delete_post_meta($post_id, XAGIO_MODEL_TEMPLATE_PROFILE::WRITTEN);
             }
         }
 
